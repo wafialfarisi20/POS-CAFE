@@ -182,8 +182,8 @@ const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), 0, 23, 59, 59,
   }
 
   if (preset === 'last_8_months') {
-    const start = new Date(now.getFullYear(), now.getMonth() - 8, now.getDate(), 0, 0, 0, 0)
-    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
+    const start = new Date(baseDate.getFullYear(), baseDate.getMonth() - 8, baseDate.getDate(), 0, 0, 0, 0)
+const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), 23, 59, 59, 999)
     return { startDate: start, endDate: end, label: '8 Bulan Terakhir' }
   }
 
