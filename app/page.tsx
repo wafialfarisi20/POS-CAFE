@@ -168,9 +168,9 @@ const formatDateTime = (isoString: string) => {
 const getReportDateRange = (
   preset: ReportRangePreset,
   customStart: string,
-  customEnd: string
+  customEnd: string,
+  now: Date = new Date()
 ): { startDate: Date | null; endDate: Date | null; label: string } => {
-  const now = new Date()
 
   if (preset === 'last_month') {
     const start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0)
@@ -2275,5 +2275,4 @@ export default function CafePosPage() {
       )}
     </div>
   )
-}import { supabase } from '@/lib/supabase'
-export const dynamic = 'force-dynamic'
+}
