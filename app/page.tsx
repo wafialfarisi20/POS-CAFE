@@ -2275,4 +2275,5 @@ export default function CafePosPage() {
       )}
     </div>
   )
-}
+}import { supabase } from '@/lib/supabase'
+export const dynamic = 'force-dynamic'
