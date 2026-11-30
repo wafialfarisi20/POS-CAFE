@@ -169,12 +169,14 @@ const getReportDateRange = (
   preset: ReportRangePreset,
   customStart: string,
   customEnd: string,
-  now: Date = new Date()
+  now?: Date
 ): { startDate: Date | null; endDate: Date | null; label: string } => {
+  const refDate = now ?? new Date(0)
 
+const baseDate = refDate
   if (preset === 'last_month') {
-    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0)
-    const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999)
+    const start = new Date(baseDate.getFullYear(), baseDate.getMonth() - 1, 1, 0, 0, 0, 0)
+const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), 0, 23, 59, 59, 999)
     const monthLabel = start.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
     return { startDate: start, endDate: end, label: `Bulan Kemarin (${monthLabel})` }
   }
