@@ -309,6 +309,7 @@ export default function CafePosPage() {
   >('pos')
   const [products, setProducts] = useState<Product[]>([])
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
+  const [posMenuSearch, setPosMenuSearch] = useState<string>('')
   const [activeShift, setActiveShift] = useState<Shift | null>(null)
   const [openingCashInput, setOpeningCashInput] = useState('100000')
   const [shiftLabelInput, setShiftLabelInput] = useState('Shift Reguler')
@@ -363,6 +364,7 @@ export default function CafePosPage() {
   const [newProdVariants, setNewProdVariants] = useState('Gayo / Kintamani')
   const [newProdHpp, setNewProdHpp] = useState('')
   const [newProdPrice, setNewProdPrice] = useState('')
+  const [manageMenuSearch, setManageMenuSearch] = useState('')
 
   // State Pencatatan Pembelian
   const [purchases, setPurchases] = useState<PurchaseRow[]>([])
@@ -1539,10 +1541,27 @@ export default function CafePosPage() {
 
   const availableProducts = products.filter((p) => p.is_available)
   const categories = ['All', ...Array.from(new Set(availableProducts.map((p) => p.category)))]
-  const filteredProducts =
-    selectedCategory === 'All'
-      ? availableProducts
-      : availableProducts.filter((p) => p.category === selectedCategory)
+  const posQuery = posMenuSearch.trim().toLowerCase()
+  const filteredProducts = availableProducts.filter((p) => {
+    const matchCategory = selectedCategory === 'All' || p.category === selectedCategory
+    if (!matchCategory) return false
+    if (!posQuery) return true
+    return (
+      p.name.toLowerCase().includes(posQuery) ||
+      p.category.toLowerCase().includes(posQuery) ||
+      (p.variant_info || '').toLowerCase().includes(posQuery)
+    )
+  })
+
+  const manageQuery = manageMenuSearch.trim().toLowerCase()
+  const filteredManageProducts = manageQuery
+    ? products.filter(
+        (p) =>
+          p.name.toLowerCase().includes(manageQuery) ||
+          p.category.toLowerCase().includes(manageQuery) ||
+          (p.variant_info || '').toLowerCase().includes(manageQuery)
+      )
+    : products
 
   return (
     <div
@@ -1725,60 +1744,106 @@ export default function CafePosPage() {
       {activeTab === 'pos' && (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 p-6 print:hidden">
           <div className="lg:col-span-2 space-y-5">
-            <div className="flex flex-wrap gap-2">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  style={
-                    selectedCategory === cat
-                      ? { backgroundColor: activeAccent, color: accentTextColor }
-                      : { backgroundColor: activeCard }
-                  }
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
-                    selectedCategory === cat
-                      ? 'font-semibold'
-                      : 'text-stone-300 border border-stone-800 hover:border-stone-700'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    style={
+                      selectedCategory === cat
+                        ? { backgroundColor: activeAccent, color: accentTextColor }
+                        : { backgroundColor: activeCard }
+                    }
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
+                      selectedCategory === cat
+                        ? 'font-semibold'
+                        : 'text-stone-300 border border-stone-800 hover:border-stone-700'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-64 shrink-0">
+                <input
+                  type="text"
+                  value={posMenuSearch}
+                  onChange={(e) => setPosMenuSearch(e.target.value)}
+                  placeholder="Cari nama menu atau varian..."
+                  className="w-full pl-3.5 pr-8 py-2 rounded-xl bg-black/40 border border-stone-700 text-xs text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-stone-500"
+                />
+                {posMenuSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPosMenuSearch('')}
+                    aria-label="Hapus pencarian menu"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-100 text-sm font-bold cursor-pointer"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-              {filteredProducts.map((product) => {
-                const variantList = parseVariantLabels(product.variant_info)
-                return (
+            {filteredProducts.length === 0 ? (
+              <div
+                style={{ backgroundColor: activeCard }}
+                className="border border-stone-800 rounded-2xl p-8 text-center space-y-2"
+              >
+                <p className="text-sm text-stone-400">
+                  Menu <span className="text-stone-200 font-semibold">&quot;{posMenuSearch}&quot;</span> tidak ditemukan
+                  {selectedCategory !== 'All' ? ` di kategori ${selectedCategory}` : ''}.
+                </p>
+                {(posMenuSearch || selectedCategory !== 'All') && (
                   <button
-                    key={product.id}
-                    onClick={() => addToCart(product)}
-                    style={{ backgroundColor: activeCard }}
-                    className="text-left hover:opacity-90 border border-stone-800 rounded-2xl p-4 transition flex flex-col justify-between cursor-pointer"
+                    type="button"
+                    onClick={() => {
+                      setPosMenuSearch('')
+                      setSelectedCategory('All')
+                    }}
+                    className="text-xs underline text-stone-300 hover:text-white cursor-pointer"
                   >
-                    <div>
-                      <span className="text-[11px] uppercase tracking-wider text-stone-400">
-                        {product.category}
-                      </span>
-                      <h3 className="font-semibold text-base mt-1">{product.name}</h3>
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {variantList.map((v) => (
-                          <span
-                            key={v}
-                            className="text-[11px] px-2 py-0.5 rounded bg-black/40 text-stone-300 border border-stone-800"
-                          >
-                            {v}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <p style={{ color: activeAccent }} className="font-bold mt-4">
-                      {formatRupiah(product.selling_price)}
-                    </p>
+                    Tampilkan semua menu
                   </button>
-                )
-              })}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                {filteredProducts.map((product) => {
+                  const variantList = parseVariantLabels(product.variant_info)
+                  return (
+                    <button
+                      key={product.id}
+                      onClick={() => addToCart(product)}
+                      style={{ backgroundColor: activeCard }}
+                      className="text-left hover:opacity-90 border border-stone-800 rounded-2xl p-4 transition flex flex-col justify-between cursor-pointer"
+                    >
+                      <div>
+                        <span className="text-[11px] uppercase tracking-wider text-stone-400">
+                          {product.category}
+                        </span>
+                        <h3 className="font-semibold text-base mt-1">{product.name}</h3>
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {variantList.map((v) => (
+                            <span
+                              key={v}
+                              className="text-[11px] px-2 py-0.5 rounded bg-black/40 text-stone-300 border border-stone-800"
+                            >
+                              {v}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <p style={{ color: activeAccent }} className="font-bold mt-4">
+                        {formatRupiah(product.selling_price)}
+                      </p>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
 
             {/* Daftar Open Bill Aktif */}
             <div
@@ -1824,7 +1889,7 @@ export default function CafePosPage() {
                           <button
                             type="button"
                             onClick={() => handleDeleteOpenBill(bill.id)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+                            className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/50 cursor-pointer"
                           >
                             Hapus
                           </button>
@@ -2494,85 +2559,115 @@ export default function CafePosPage() {
 
           <div
             style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5"
+            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
           >
-            <h2 className="font-bold text-lg mb-4">Daftar Menu & Opsi Varian</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-bold text-lg">
+                Daftar Menu & Opsi Varian ({filteredManageProducts.length})
+              </h2>
+              <div className="relative w-full sm:w-64">
+                <input
+                  type="text"
+                  value={manageMenuSearch}
+                  onChange={(e) => setManageMenuSearch(e.target.value)}
+                  placeholder="Cari menu, kategori, varian..."
+                  className="w-full pl-3 pr-8 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-stone-500"
+                />
+                {manageMenuSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setManageMenuSearch('')}
+                    aria-label="Hapus pencarian daftar menu"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-100 text-sm font-bold cursor-pointer"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div className="space-y-3">
-              {products.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="bg-black/40 border border-stone-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="space-y-2 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <input
-                        type="text"
-                        disabled={!canManageMenu}
-                        defaultValue={prod.name}
-                        onBlur={(e) => handleUpdateName(prod, e.target.value)}
-                        className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-sm font-semibold text-stone-100 w-52 focus:outline-none disabled:opacity-50"
-                      />
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-black/50 text-stone-400 border border-stone-800">
-                        {prod.category}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs text-stone-400">Harga:</span>
-                        <input
-                          type="number"
-                          disabled={!canManageMenu}
-                          defaultValue={prod.selling_price || 0}
-                          onBlur={(e) => handleUpdateSellingPrice(prod, e.target.value)}
-                          style={{ color: activeAccent }}
-                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-semibold w-28 text-right disabled:opacity-50"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs text-stone-400">HPP:</span>
-                        <input
-                          type="number"
-                          disabled={!canManageMenu}
-                          defaultValue={prod.hpp || 0}
-                          onBlur={(e) => handleUpdateHpp(prod, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 w-24 text-right disabled:opacity-50"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
-                        <span className="text-xs text-stone-400">Varian:</span>
+              {filteredManageProducts.length === 0 ? (
+                <p className="py-6 text-center text-xs text-stone-500">
+                  Tidak ada menu yang cocok dengan pencarian &quot;{manageMenuSearch}&quot;.
+                </p>
+              ) : (
+                filteredManageProducts.map((prod) => (
+                  <div
+                    key={prod.id}
+                    className="bg-black/40 border border-stone-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-2 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <input
                           type="text"
                           disabled={!canManageMenu}
-                          defaultValue={prod.variant_info || ''}
-                          placeholder="Gayo / Kintamani"
-                          onBlur={(e) => {
-                            if (e.target.value !== (prod.variant_info || '')) {
-                              handleUpdateVariantInfo(prod, e.target.value)
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 flex-1 disabled:opacity-50"
+                          defaultValue={prod.name}
+                          onBlur={(e) => handleUpdateName(prod, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-sm font-semibold text-stone-100 w-52 focus:outline-none disabled:opacity-50"
                         />
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-black/50 text-stone-400 border border-stone-800">
+                          {prod.category}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-stone-400">Harga:</span>
+                          <input
+                            type="number"
+                            disabled={!canManageMenu}
+                            defaultValue={prod.selling_price || 0}
+                            onBlur={(e) => handleUpdateSellingPrice(prod, e.target.value)}
+                            style={{ color: activeAccent }}
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-semibold w-28 text-right disabled:opacity-50"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-stone-400">HPP:</span>
+                          <input
+                            type="number"
+                            disabled={!canManageMenu}
+                            defaultValue={prod.hpp || 0}
+                            onBlur={(e) => handleUpdateHpp(prod, e.target.value)}
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 w-24 text-right disabled:opacity-50"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
+                          <span className="text-xs text-stone-400">Varian:</span>
+                          <input
+                            type="text"
+                            disabled={!canManageMenu}
+                            defaultValue={prod.variant_info || ''}
+                            placeholder="Gayo / Kintamani"
+                            onBlur={(e) => {
+                              if (e.target.value !== (prod.variant_info || '')) {
+                                handleUpdateVariantInfo(prod, e.target.value)
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 flex-1 disabled:opacity-50"
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <button
-                    type="button"
-                    disabled={!canManageMenu}
-                    onClick={() => handleToggleProductAvailable(prod)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${
-                      prod.is_available
-                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                        : 'bg-stone-800 text-stone-400 border border-stone-700'
-                    }`}
-                  >
-                    {prod.is_available ? 'Tersedia' : 'Nonaktif'}
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      disabled={!canManageMenu}
+                      onClick={() => handleToggleProductAvailable(prod)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                        prod.is_available
+                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                          : 'bg-stone-800 text-stone-400 border border-stone-700'
+                      }`}
+                    >
+                      {prod.is_available ? 'Tersedia' : 'Nonaktif'}
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
