@@ -10,6 +10,17 @@ type StaffProfile = {
   role: 'cashier' | 'manager' | 'owner'
 }
 
+type AttendanceRecord = {
+  id: string
+  staff_id: string | null
+  staff_name: string
+  role: string
+  clock_in: string
+  clock_out: string | null
+  note: string | null
+  date_key: string
+}
+
 type Product = {
   id: string
   name: string
@@ -210,6 +221,32 @@ const formatDateTime = (isoString: string) => {
   }).format(date)
 }
 
+const formatTimeOnly = (isoString: string) => {
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return isoString
+  return new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+const toLocalDateKey = (date: Date) => {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const formatWorkDuration = (startIso: string, endIso: string | null) => {
+  const start = new Date(startIso).getTime()
+  const end = endIso ? new Date(endIso).getTime() : Date.now()
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return '-'
+  const totalMinutes = Math.floor((end - start) / 60000)
+  const hours = Math.floor(totalMinutes / 60)
+  const mins = totalMinutes % 60
+  return hours > 0 ? `${hours}j ${mins}m` : `${mins}m`
+}
+
 const normalizeWaPhone = (raw: string): string => {
   const digits = raw.replace(/\D/g, '')
   if (!digits) return ''
@@ -303,10 +340,19 @@ export default function CafePosPage() {
   const [pinInput, setPinInput] = useState('')
   const [authError, setAuthError] = useState('')
   const [currentUser, setCurrentUser] = useState<StaffProfile | null>(null)
+  const [staffList, setStaffList] = useState<StaffProfile[]>([])
 
   const [activeTab, setActiveTab] = useState<
-    'pos' | 'events' | 'menu' | 'purchases' | 'report' | 'members' | 'theme'
+    'pos' | 'attendance' | 'events' | 'menu' | 'purchases' | 'report' | 'members' | 'theme'
   >('pos')
+
+  // State Absensi Pekerja
+  const [attendanceLogs, setAttendanceLogs] = useState<AttendanceRecord[]>([])
+  const [attendanceStaffId, setAttendanceStaffId] = useState<string>('')
+  const [attendanceNoteInput, setAttendanceNoteInput] = useState<string>('')
+  const [attendanceDateFilter, setAttendanceDateFilter] = useState<string>('')
+  const [attendanceSearch, setAttendanceSearch] = useState<string>('')
+
   const [products, setProducts] = useState<Product[]>([])
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
   const [posMenuSearch, setPosMenuSearch] = useState<string>('')
@@ -399,6 +445,11 @@ export default function CafePosPage() {
       if (savedPromo) {
         setMemberPromo({ ...DEFAULT_MEMBER_PROMO, ...JSON.parse(savedPromo) })
       }
+      const savedAttendance = localStorage.getItem('pos_cafe_attendance')
+      if (savedAttendance) {
+        const parsed = JSON.parse(savedAttendance)
+        if (Array.isArray(parsed)) setAttendanceLogs(parsed)
+      }
     } catch {
       // Abaikan jika localStorage tidak tersedia
     }
@@ -428,6 +479,20 @@ export default function CafePosPage() {
     }
   }, [memberPromo])
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('pos_cafe_attendance', JSON.stringify(attendanceLogs))
+    } catch {
+      // Abaikan error kuota
+    }
+  }, [attendanceLogs])
+
+  useEffect(() => {
+    if (currentUser) {
+      setAttendanceStaffId((prev) => prev || currentUser.id)
+    }
+  }, [currentUser])
+
   const applySettingsToForm = (cfg: AppSettings) => {
     const normalized: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -450,17 +515,29 @@ export default function CafePosPage() {
   }
 
   const loadInitialData = async () => {
-    const [prodRes, shiftRes, orderRes, orderItemsRes, purchRes, eventRes, settingRes, memberRes] =
-      await Promise.all([
-        supabase.from('products').select('*').order('name'),
-        supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
-        supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(2000),
-        supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
-        supabase.from('events').select('*').order('created_at', { ascending: false }),
-        supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
-        supabase.from('members').select('*').order('visit_count', { ascending: false }),
-      ])
+    const [
+      prodRes,
+      shiftRes,
+      orderRes,
+      orderItemsRes,
+      purchRes,
+      eventRes,
+      settingRes,
+      memberRes,
+      staffRes,
+      attRes,
+    ] = await Promise.all([
+      supabase.from('products').select('*').order('name'),
+      supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
+      supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
+      supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(2000),
+      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
+      supabase.from('events').select('*').order('created_at', { ascending: false }),
+      supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('members').select('*').order('visit_count', { ascending: false }),
+      supabase.from('staff_profiles').select('id, full_name, pin_code, role').eq('is_active', true).order('full_name'),
+      supabase.from('attendance_logs').select('*').order('clock_in', { ascending: false }).limit(300),
+    ])
 
     if (prodRes.data) setProducts(prodRes.data)
     if (shiftRes.data && shiftRes.data.length > 0) setActiveShift(shiftRes.data[0])
@@ -481,6 +558,24 @@ export default function CafePosPage() {
     if (purchRes.data) setPurchases(purchRes.data)
     if (!memberRes.error && memberRes.data) {
       setMembers(memberRes.data)
+    }
+    if (!staffRes.error && staffRes.data) {
+      setStaffList(staffRes.data)
+    }
+    if (!attRes.error && attRes.data) {
+      const mappedAtt: AttendanceRecord[] = attRes.data.map((row: Record<string, unknown>) => ({
+        id: String(row.id),
+        staff_id: row.staff_id ? String(row.staff_id) : null,
+        staff_name: String(row.staff_name || 'Staf'),
+        role: String(row.role || 'cashier'),
+        clock_in: String(row.clock_in || new Date().toISOString()),
+        clock_out: row.clock_out ? String(row.clock_out) : null,
+        note: row.note ? String(row.note) : null,
+        date_key: row.date_key
+          ? String(row.date_key)
+          : toLocalDateKey(new Date(String(row.clock_in || Date.now()))),
+      }))
+      setAttendanceLogs(mappedAtt)
     }
 
     const loadedEvents: CafeEvent[] = eventRes.data || []
@@ -503,6 +598,100 @@ export default function CafePosPage() {
   useEffect(() => {
     loadInitialData()
   }, [])
+
+  const targetAttendanceStaff: StaffProfile | null = useMemo(() => {
+    if (attendanceStaffId) {
+      const matched = staffList.find((s) => s.id === attendanceStaffId)
+      if (matched) return matched
+    }
+    return currentUser
+  }, [attendanceStaffId, staffList, currentUser])
+
+  const openAttendanceForSelectedStaff = useMemo(() => {
+    if (!targetAttendanceStaff) return undefined
+    return attendanceLogs.find(
+      (rec) =>
+        rec.clock_out === null &&
+        (rec.staff_id === targetAttendanceStaff.id ||
+          rec.staff_name.toLowerCase() === targetAttendanceStaff.full_name.toLowerCase())
+    )
+  }, [attendanceLogs, targetAttendanceStaff])
+
+  const handleAttendanceClockIn = async () => {
+    if (!targetAttendanceStaff) return
+    if (openAttendanceForSelectedStaff) {
+      setStatusMessage(`${targetAttendanceStaff.full_name} sudah absen masuk dan belum absen pulang.`)
+      return
+    }
+
+    const now = new Date()
+    const newRec: AttendanceRecord = {
+      id: `att-${Date.now()}`,
+      staff_id: targetAttendanceStaff.id,
+      staff_name: targetAttendanceStaff.full_name,
+      role: targetAttendanceStaff.role,
+      clock_in: now.toISOString(),
+      clock_out: null,
+      note: attendanceNoteInput.trim() || null,
+      date_key: toLocalDateKey(now),
+    }
+
+    const { data, error } = await supabase
+      .from('attendance_logs')
+      .insert({
+        staff_id: newRec.staff_id,
+        staff_name: newRec.staff_name,
+        role: newRec.role,
+        clock_in: newRec.clock_in,
+        clock_out: null,
+        note: newRec.note,
+        date_key: newRec.date_key,
+      })
+      .select()
+      .single()
+
+    const savedRec: AttendanceRecord = !error && data ? { ...newRec, id: String(data.id || newRec.id) } : newRec
+    setAttendanceLogs((prev) => [savedRec, ...prev])
+    setAttendanceNoteInput('')
+    setStatusMessage(`Absen masuk tercatat untuk ${newRec.staff_name} (${formatTimeOnly(newRec.clock_in)}).`)
+  }
+
+  const handleAttendanceClockOut = async (record?: AttendanceRecord) => {
+    const target = record || openAttendanceForSelectedStaff
+    if (!target || target.clock_out) return
+
+    const nowIso = new Date().toISOString()
+    const updatedNote =
+      attendanceNoteInput.trim() && !target.note
+        ? attendanceNoteInput.trim()
+        : attendanceNoteInput.trim() && target.note
+        ? `${target.note} • ${attendanceNoteInput.trim()}`
+        : target.note
+
+    setAttendanceLogs((prev) =>
+      prev.map((row) =>
+        row.id === target.id ? { ...row, clock_out: nowIso, note: updatedNote } : row
+      )
+    )
+
+    if (!target.id.startsWith('att-')) {
+      await supabase
+        .from('attendance_logs')
+        .update({ clock_out: nowIso, note: updatedNote })
+        .eq('id', target.id)
+    }
+
+    setAttendanceNoteInput('')
+    setStatusMessage(`Absen pulang tercatat untuk ${target.staff_name} (${formatTimeOnly(nowIso)}).`)
+  }
+
+  const handleDeleteAttendance = async (record: AttendanceRecord) => {
+    setAttendanceLogs((prev) => prev.filter((row) => row.id !== record.id))
+    if (!record.id.startsWith('att-')) {
+      await supabase.from('attendance_logs').delete().eq('id', record.id)
+    }
+    setStatusMessage(`Riwayat absen ${record.staff_name} dihapus.`)
+  }
 
   const handleOpenReceiptFromOrder = async (order: OrderRow) => {
     setLoadingReceiptId(order.id)
@@ -778,6 +967,7 @@ export default function CafePosPage() {
     }
 
     setCurrentUser(data)
+    setAttendanceStaffId(data.id)
     setPinInput('')
     await loadInitialData()
   }
@@ -1321,6 +1511,24 @@ export default function CafePosPage() {
   const grossProfitFromHpp = totalSales - totalOrdersHpp
   const canManageMenu = currentUser?.role === 'owner' || currentUser?.role === 'manager'
 
+  const todayKey = clientNow ? toLocalDateKey(clientNow) : ''
+  const activeDutyLogs = useMemo(
+    () => attendanceLogs.filter((rec) => rec.clock_out === null),
+    [attendanceLogs]
+  )
+  const filteredAttendanceLogs = useMemo(() => {
+    const q = attendanceSearch.trim().toLowerCase()
+    return attendanceLogs.filter((rec) => {
+      if (attendanceDateFilter && rec.date_key !== attendanceDateFilter) return false
+      if (!q) return true
+      return (
+        rec.staff_name.toLowerCase().includes(q) ||
+        rec.role.toLowerCase().includes(q) ||
+        (rec.note || '').toLowerCase().includes(q)
+      )
+    })
+  }, [attendanceLogs, attendanceDateFilter, attendanceSearch])
+
   const receiptModalNode = receiptData ? (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
       <div
@@ -1502,7 +1710,7 @@ export default function CafePosPage() {
           </p>
           <h1 className="text-2xl font-bold mt-1">Masuk dengan PIN Staf</h1>
           <p className="text-sm text-stone-400 mt-1">
-            Masukkan PIN untuk mengakses kasir, event promo, member, menu, dan laporan.
+            Masukkan PIN untuk mengakses kasir, absensi, event promo, member, menu, dan laporan.
           </p>
 
           <form onSubmit={handlePinLogin} className="mt-6 space-y-4">
@@ -1597,6 +1805,7 @@ export default function CafePosPage() {
         <nav className="flex items-center gap-2 flex-wrap">
           {[
             { id: 'pos', label: 'Kasir (POS)' },
+            { id: 'attendance', label: `Absensi (${activeDutyLogs.length} aktif)` },
             { id: 'events', label: activeEvent ? `Event: ${activeEvent.name} (${activeEvent.discount_percent}%)` : 'Event' },
             { id: 'members', label: `Member (${members.length})` },
             { id: 'menu', label: 'Menu & Varian' },
@@ -2157,6 +2366,212 @@ export default function CafePosPage() {
                   {isSubmittingOrder ? 'Menyimpan...' : 'Bayar & Cetak Struk'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB ABSENSI PEKERJA */}
+      {activeTab === 'attendance' && (
+        <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
+          <div
+            style={{ backgroundColor: activeCard }}
+            className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+          >
+            <div>
+              <h2 className="font-bold text-lg">Absen Masuk & Pulang</h2>
+              <p className="text-xs text-stone-400 mt-1">
+                Catat jam masuk dan jam pulang staf dengan durasi kerja otomatis.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs text-stone-400 mb-1">Pilih Pekerja / Staf</label>
+              <select
+                value={targetAttendanceStaff?.id || ''}
+                onChange={(e) => setAttendanceStaffId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm text-stone-100"
+              >
+                {staffList.length > 0 ? (
+                  staffList.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.full_name} ({st.role.toUpperCase()})
+                    </option>
+                  ))
+                ) : (
+                  <option value={currentUser.id}>
+                    {currentUser.full_name} ({currentUser.role.toUpperCase()})
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs text-stone-400 mb-1">Catatan Shift / Keterangan (Opsional)</label>
+              <input
+                type="text"
+                value={attendanceNoteInput}
+                onChange={(e) => setAttendanceNoteInput(e.target.value)}
+                placeholder="Misal: Shift Pagi / Opening / Backup"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+              />
+            </div>
+
+            {openAttendanceForSelectedStaff ? (
+              <div className="bg-emerald-950/40 border border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
+                <p className="text-emerald-300 font-semibold">
+                  Sedang Bertugas sejak {formatTimeOnly(openAttendanceForSelectedStaff.clock_in)}
+                </p>
+                <p className="text-stone-400">
+                  Durasi berjalan: {formatWorkDuration(openAttendanceForSelectedStaff.clock_in, null)}
+                </p>
+              </div>
+            ) : (
+              <div className="bg-black/40 border border-stone-800 rounded-xl p-3 text-xs text-stone-400">
+                Status saat ini: <span className="text-stone-200 font-semibold">Belum Absen Masuk</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(openAttendanceForSelectedStaff)}
+                onClick={handleAttendanceClockIn}
+                style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                className="py-2.5 px-3 rounded-xl font-bold text-xs disabled:opacity-40 cursor-pointer"
+              >
+                Absen Masuk
+              </button>
+              <button
+                type="button"
+                disabled={!openAttendanceForSelectedStaff}
+                onClick={() => handleAttendanceClockOut(openAttendanceForSelectedStaff)}
+                className="py-2.5 px-3 rounded-xl font-bold text-xs bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/80 disabled:opacity-40 cursor-pointer"
+              >
+                Absen Pulang
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={{ backgroundColor: activeCard }}
+            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-lg">
+                  Riwayat Absensi ({filteredAttendanceLogs.length})
+                </h2>
+                <p className="text-xs text-stone-400">
+                  Sedang bertugas: <span className="text-emerald-400 font-semibold">{activeDutyLogs.length} orang</span>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  value={attendanceDateFilter}
+                  onChange={(e) => setAttendanceDateFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                />
+                {todayKey && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttendanceDateFilter((prev) => (prev === todayKey ? '' : todayKey))
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      attendanceDateFilter === todayKey
+                        ? 'bg-stone-100 text-stone-950 border-stone-100'
+                        : 'bg-black/40 text-stone-300 border-stone-700'
+                    }`}
+                  >
+                    Hari Ini
+                  </button>
+                )}
+                <input
+                  type="text"
+                  value={attendanceSearch}
+                  onChange={(e) => setAttendanceSearch(e.target.value)}
+                  placeholder="Cari nama pekerja..."
+                  className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-44"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <tr>
+                    <th className="py-2">Pekerja</th>
+                    <th className="py-2">Tanggal</th>
+                    <th className="py-2">Masuk</th>
+                    <th className="py-2">Pulang</th>
+                    <th className="py-2">Durasi</th>
+                    <th className="py-2 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-800/70 text-xs">
+                  {filteredAttendanceLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-stone-500">
+                        Belum ada catatan absensi pada filter yang dipilih.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAttendanceLogs.map((rec) => {
+                      const isOnDuty = rec.clock_out === null
+                      return (
+                        <tr key={rec.id}>
+                          <td className="py-2.5">
+                            <p className="font-semibold text-stone-100">{rec.staff_name}</p>
+                            <p className="text-[11px] text-stone-400 uppercase">
+                              {rec.role}
+                              {rec.note ? ` • ${rec.note}` : ''}
+                            </p>
+                          </td>
+                          <td className="py-2.5 text-stone-300">{rec.date_key}</td>
+                          <td className="py-2.5 font-mono text-emerald-300">
+                            {formatTimeOnly(rec.clock_in)}
+                          </td>
+                          <td className="py-2.5 font-mono">
+                            {rec.clock_out ? (
+                              <span className="text-stone-300">{formatTimeOnly(rec.clock_out)}</span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-semibold">
+                                Bertugas
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-stone-200 font-medium">
+                            {formatWorkDuration(rec.clock_in, rec.clock_out)}
+                          </td>
+                          <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                            {isOnDuty && (
+                              <button
+                                type="button"
+                                onClick={() => handleAttendanceClockOut(rec)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-700 font-semibold cursor-pointer"
+                              >
+                                Pulangkan
+                              </button>
+                            )}
+                            {canManageMenu && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAttendance(rec)}
+                                className="px-2 py-1 rounded-lg text-stone-400 hover:text-rose-400 cursor-pointer"
+                              >
+                                Hapus
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
