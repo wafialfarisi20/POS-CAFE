@@ -1315,6 +1315,8 @@ export default function CafePosPage() {
   const totalSales = filteredOrders.reduce((acc, o) => acc + Number(o.total_amount || 0), 0)
   const totalOrdersHpp = filteredOrders.reduce((acc, o) => acc + Number(o.total_hpp || 0), 0)
   const totalPurchases = filteredPurchases.reduce((acc, p) => acc + Number(p.total_cost || 0), 0)
+  const netSalesAfterPurchases = totalSales - totalPurchases
+  const grossProfitFromHpp = totalSales - totalOrdersHpp
   const canManageMenu = currentUser?.role === 'owner' || currentUser?.role === 'manager'
 
   const receiptModalNode = receiptData ? (
@@ -1822,7 +1824,7 @@ export default function CafePosPage() {
                           <button
                             type="button"
                             onClick={() => handleDeleteOpenBill(bill.id)}
-                            className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/50 cursor-pointer"
                           >
                             Hapus
                           </button>
@@ -2778,11 +2780,24 @@ export default function CafePosPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
               <p className="text-xs text-stone-400">Total Penjualan ({reportRangeLabel})</p>
               <p style={{ color: activeAccent }} className="text-2xl font-bold mt-1">
                 {formatRupiah(totalSales)}
+              </p>
+            </div>
+            <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
+              <p className="text-xs text-stone-400">Total Penjualan Bersih</p>
+              <p
+                className={`text-2xl font-bold mt-1 ${
+                  netSalesAfterPurchases >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {formatRupiah(netSalesAfterPurchases)}
+              </p>
+              <p className="text-[11px] text-stone-500 mt-1">
+                Penjualan − Belanja (Laba HPP: {formatRupiah(grossProfitFromHpp)})
               </p>
             </div>
             <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
