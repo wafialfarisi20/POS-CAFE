@@ -523,6 +523,76 @@ export default function CafePosPage() {
     setLoadingReceiptId(null)
   }
 
+  const handleToggleOrderItemServed = async (
+    orderId: string,
+    item: ReceiptItem,
+    idx: number
+  ) => {
+    const isCurrentlyServed = item.product_name.includes('[Sudah Keluar]')
+    const nextTag = isCurrentlyServed ? '[Belum Keluar]' : '[Sudah Keluar]'
+
+    const updatedName =
+      item.product_name.includes('[Sudah Keluar]') ||
+      item.product_name.includes('[Belum Keluar]')
+        ? item.product_name.replace(/\[(Sudah|Belum) Keluar\]/g, nextTag).trim()
+        : `${item.product_name} ${nextTag}`.trim()
+
+    setOrderItemsMap((prev) => {
+      const currentList = prev[orderId] || []
+      const nextList = currentList.map((row, i) => {
+        const isSameItem = item.id ? row.id === item.id : i === idx
+        return isSameItem ? { ...row, product_name: updatedName } : row
+      })
+      return { ...prev, [orderId]: nextList }
+    })
+
+    if (item.id) {
+      const { error } = await supabase
+        .from('order_items')
+        .update({ product_name: updatedName })
+        .eq('id', item.id)
+
+      if (error) {
+        setStatusMessage(`Gagal mengubah status item: ${error.message}`)
+        await loadInitialData()
+      }
+    }
+  }
+
+  const handleMarkAllOrderItemsServed = async (orderId: string) => {
+    const currentList = orderItemsMap[orderId] || []
+    if (currentList.length === 0) return
+
+    const updatedList = currentList.map((row) => {
+      const nextName =
+        row.product_name.includes('[Sudah Keluar]') ||
+        row.product_name.includes('[Belum Keluar]')
+          ? row.product_name.replace(/\[(Sudah|Belum) Keluar\]/g, '[Sudah Keluar]').trim()
+          : `${row.product_name} [Sudah Keluar]`.trim()
+      return { ...row, product_name: nextName }
+    })
+
+    setOrderItemsMap((prev) => ({ ...prev, [orderId]: updatedList }))
+
+    const updates = updatedList
+      .filter((row) => row.id)
+      .map((row) =>
+        supabase
+          .from('order_items')
+          .update({ product_name: row.product_name })
+          .eq('id', row.id!)
+      )
+
+    if (updates.length > 0) {
+      const results = await Promise.all(updates)
+      const failed = results.find((r) => r.error)
+      if (failed?.error) {
+        setStatusMessage(`Gagal menandai semua item keluar: ${failed.error.message}`)
+        await loadInitialData()
+      }
+    }
+  }
+
   const handlePrintReceipt = () => {
     window.print()
   }
@@ -2627,7 +2697,7 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 5: LAPORAN + RINCIAN ITEM PER PESANAN */}
+      {/* TAB 5: LAPORAN + RINCIAN ITEM PER PESANAN (KLIK UNTUK TOGGLE KELUAR / BELUM) */}
       {activeTab === 'report' && (
         <div className="p-6 space-y-6 print:hidden">
           <div
@@ -2727,9 +2797,14 @@ export default function CafePosPage() {
 
           <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-bold text-lg">
-                Riwayat Transaksi & Rincian Item ({filteredOrders.length} transaksi)
-              </h2>
+              <div>
+                <h2 className="font-bold text-lg">
+                  Riwayat Transaksi & Rincian Item ({filteredOrders.length} transaksi)
+                </h2>
+                <p className="text-xs text-stone-400 mt-0.5">
+                  Klik pada item pesanan untuk mengubah status <span className="text-amber-300">[Belum Keluar]</span> menjadi <span className="text-emerald-300">[Sudah Keluar]</span>.
+                </p>
+              </div>
               <input
                 type="text"
                 value={reportSearch}
@@ -2747,6 +2822,9 @@ export default function CafePosPage() {
               ) : (
                 filteredOrders.map((o) => {
                   const items = orderItemsMap[o.id] || []
+                  const hasPendingItems = items.some(
+                    (it) => !it.product_name.includes('[Sudah Keluar]')
+                  )
                   return (
                     <div
                       key={o.id}
@@ -2767,11 +2845,20 @@ export default function CafePosPage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="uppercase text-xs text-stone-400">{o.payment_method}</span>
                           <span className="font-bold text-sm text-emerald-400">
                             {formatRupiah(o.total_amount)}
                           </span>
+                          {items.length > 1 && hasPendingItems && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkAllOrderItemsServed(o.id)}
+                              className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/80 cursor-pointer"
+                            >
+                              Tandai Semua Keluar
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={loadingReceiptId === o.id}
@@ -2788,17 +2875,27 @@ export default function CafePosPage() {
                           <span className="text-stone-500 italic">Rincian item belum tercatat</span>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
-                            {items.map((it, idx) => (
-                              <span
-                                key={it.id || idx}
-                                className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-stone-200"
-                              >
-                                <strong>{it.qty}x</strong> {it.product_name}
-                                {it.notes ? (
-                                  <span className="text-stone-400 italic"> ({it.notes})</span>
-                                ) : null}
-                              </span>
-                            ))}
+                            {items.map((it, idx) => {
+                              const isServed = it.product_name.includes('[Sudah Keluar]')
+                              return (
+                                <button
+                                  key={it.id || idx}
+                                  type="button"
+                                  onClick={() => handleToggleOrderItemServed(o.id, it, idx)}
+                                  title="Klik untuk ubah status keluar / belum keluar"
+                                  className={`px-2.5 py-1 rounded-lg border text-left transition cursor-pointer ${
+                                    isServed
+                                      ? 'bg-emerald-950/70 border-emerald-700/80 text-emerald-200 hover:bg-emerald-900/70'
+                                      : 'bg-amber-950/50 border-amber-800/70 text-amber-200 hover:bg-amber-900/60'
+                                  }`}
+                                >
+                                  <strong>{it.qty}x</strong> {it.product_name}
+                                  {it.notes ? (
+                                    <span className="text-stone-400 italic"> ({it.notes})</span>
+                                  ) : null}
+                                </button>
+                              )
+                            })}
                           </div>
                         )}
                       </div>
