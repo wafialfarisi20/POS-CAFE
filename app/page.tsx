@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 
 type StaffProfile = {
@@ -36,12 +36,17 @@ type CartItem = {
   unitPrice: number
   note: string
   qty: number
+  served?: boolean
 }
 
 type OrderRow = {
   id: string
   order_number: string
   cashier_name: string | null
+  customer_name?: string | null
+  customer_phone?: string | null
+  member_id?: string | null
+  status?: 'open' | 'paid' | 'cancelled'
   event_name?: string | null
   subtotal?: number | null
   discount?: number | null
@@ -55,16 +60,48 @@ type OrderRow = {
 
 type ReceiptItem = {
   id?: string
+  order_id?: string
   product_name: string
   qty: number
   unit_price: number
   line_total: number
   notes?: string | null
+  served?: boolean
 }
 
 type ReceiptData = {
   order: OrderRow
   items: ReceiptItem[]
+  memberVisitCount?: number
+  rewardUnlocked?: boolean
+}
+
+type OpenBillRecord = {
+  id: string
+  bill_label: string
+  customer_name: string
+  customer_phone: string
+  member_id: string | null
+  discount_percent: number
+  items: CartItem[]
+  created_at: string
+}
+
+type MemberRecord = {
+  id: string
+  name: string | null
+  phone: string
+  visit_count: number
+  total_spend: number
+  created_at?: string
+}
+
+type MemberPromoConfig = {
+  enabled: boolean
+  targetCount: number
+  discountPercent: number
+  discountNominal: number
+  mode: 'percent' | 'nominal'
 }
 
 type PurchaseRow = {
@@ -149,6 +186,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   show_logo_on_receipt: true,
 }
 
+const DEFAULT_MEMBER_PROMO: MemberPromoConfig = {
+  enabled: true,
+  targetCount: 10,
+  discountPercent: 10,
+  discountNominal: 10000,
+  mode: 'percent',
+}
+
 const formatRupiah = (amount: number) =>
   new Intl.NumberFormat('id-ID', {
     style: 'currency',
@@ -165,25 +210,32 @@ const formatDateTime = (isoString: string) => {
   }).format(date)
 }
 
+const normalizeWaPhone = (raw: string): string => {
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('62')) return digits
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`
+  return `62${digits}`
+}
+
 const getReportDateRange = (
   preset: ReportRangePreset,
   customStart: string,
   customEnd: string,
   now?: Date
 ): { startDate: Date | null; endDate: Date | null; label: string } => {
-  const refDate = now ?? new Date(0)
+  const baseDate = now ?? new Date(0)
 
-const baseDate = refDate
   if (preset === 'last_month') {
     const start = new Date(baseDate.getFullYear(), baseDate.getMonth() - 1, 1, 0, 0, 0, 0)
-const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), 0, 23, 59, 59, 999)
+    const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), 0, 23, 59, 59, 999)
     const monthLabel = start.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
     return { startDate: start, endDate: end, label: `Bulan Kemarin (${monthLabel})` }
   }
 
   if (preset === 'last_8_months') {
     const start = new Date(baseDate.getFullYear(), baseDate.getMonth() - 8, baseDate.getDate(), 0, 0, 0, 0)
-const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), 23, 59, 59, 999)
+    const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), 23, 59, 59, 999)
     return { startDate: start, endDate: end, label: '8 Bulan Terakhir' }
   }
 
@@ -242,11 +294,19 @@ const parseVariantLabels = (variantInfo: string | null): string[] => {
 }
 
 export default function CafePosPage() {
+  const [clientNow, setClientNow] = useState<Date | undefined>(undefined)
+
+  useEffect(() => {
+    setClientNow(new Date())
+  }, [])
+
   const [pinInput, setPinInput] = useState('')
   const [authError, setAuthError] = useState('')
   const [currentUser, setCurrentUser] = useState<StaffProfile | null>(null)
 
-  const [activeTab, setActiveTab] = useState<'pos' | 'menu' | 'events' | 'purchases' | 'report' | 'theme'>('pos')
+  const [activeTab, setActiveTab] = useState<
+    'pos' | 'events' | 'menu' | 'purchases' | 'report' | 'members' | 'theme'
+  >('pos')
   const [products, setProducts] = useState<Product[]>([])
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
   const [activeShift, setActiveShift] = useState<Shift | null>(null)
@@ -272,6 +332,20 @@ export default function CafePosPage() {
   const [newEventName, setNewEventName] = useState('')
   const [newEventDiscount, setNewEventDiscount] = useState('15')
   const [newEventDesc, setNewEventDesc] = useState('')
+
+  // State Member & Promo Target Pembelian ke-N
+  const [members, setMembers] = useState<MemberRecord[]>([])
+  const [customerPhoneInput, setCustomerPhoneInput] = useState('')
+  const [customerNameInput, setCustomerNameInput] = useState('')
+  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null)
+  const [newMemberName, setNewMemberName] = useState('')
+  const [newMemberPhone, setNewMemberPhone] = useState('')
+  const [memberPromo, setMemberPromo] = useState<MemberPromoConfig>(DEFAULT_MEMBER_PROMO)
+
+  // State Open Bill
+  const [openBills, setOpenBills] = useState<OpenBillRecord[]>([])
+  const [activeOpenBillId, setActiveOpenBillId] = useState<string | null>(null)
+  const [billLabelInput, setBillLabelInput] = useState('')
 
   // State Keranjang, Transaksi & Struk
   const [cart, setCart] = useState<CartItem[]>([])
@@ -301,9 +375,56 @@ export default function CafePosPage() {
 
   // State Laporan & Filter Periode
   const [orders, setOrders] = useState<OrderRow[]>([])
+  const [orderItemsMap, setOrderItemsMap] = useState<Record<string, ReceiptItem[]>>({})
+  const [reportSearch, setReportSearch] = useState('')
   const [reportPreset, setReportPreset] = useState<ReportRangePreset>('all')
   const [customStartDate, setCustomStartDate] = useState('')
   const [customEndDate, setCustomEndDate] = useState('')
+
+  useEffect(() => {
+    try {
+      const savedBills = localStorage.getItem('pos_cafe_open_bills')
+      if (savedBills) {
+        const parsed = JSON.parse(savedBills)
+        if (Array.isArray(parsed)) setOpenBills(parsed)
+      }
+      const savedMembers = localStorage.getItem('pos_cafe_members')
+      if (savedMembers) {
+        const parsed = JSON.parse(savedMembers)
+        if (Array.isArray(parsed)) setMembers(parsed)
+      }
+      const savedPromo = localStorage.getItem('pos_cafe_member_promo')
+      if (savedPromo) {
+        setMemberPromo({ ...DEFAULT_MEMBER_PROMO, ...JSON.parse(savedPromo) })
+      }
+    } catch {
+      // Abaikan jika localStorage tidak tersedia
+    }
+  }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pos_cafe_open_bills', JSON.stringify(openBills))
+    } catch {
+      // Abaikan error kuota
+    }
+  }, [openBills])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pos_cafe_members', JSON.stringify(members))
+    } catch {
+      // Abaikan error kuota
+    }
+  }, [members])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pos_cafe_member_promo', JSON.stringify(memberPromo))
+    } catch {
+      // Abaikan error kuota
+    }
+  }, [memberPromo])
 
   const applySettingsToForm = (cfg: AppSettings) => {
     const normalized: AppSettings = {
@@ -327,20 +448,38 @@ export default function CafePosPage() {
   }
 
   const loadInitialData = async () => {
-    const [prodRes, shiftRes, orderRes, purchRes, eventRes, settingRes] = await Promise.all([
-      supabase.from('products').select('*').order('name'),
-      supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
-      supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('events').select('*').order('created_at', { ascending: false }),
-      supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
-    ])
+    const [prodRes, shiftRes, orderRes, orderItemsRes, purchRes, eventRes, settingRes, memberRes] =
+      await Promise.all([
+        supabase.from('products').select('*').order('name'),
+        supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
+        supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
+        supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(2000),
+        supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
+        supabase.from('events').select('*').order('created_at', { ascending: false }),
+        supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+        supabase.from('members').select('*').order('visit_count', { ascending: false }),
+      ])
 
     if (prodRes.data) setProducts(prodRes.data)
     if (shiftRes.data && shiftRes.data.length > 0) setActiveShift(shiftRes.data[0])
     else setActiveShift(null)
+
     if (orderRes.data) setOrders(orderRes.data)
+
+    if (orderItemsRes.data) {
+      const grouped: Record<string, ReceiptItem[]> = {}
+      for (const row of orderItemsRes.data as ReceiptItem[]) {
+        if (!row.order_id) continue
+        if (!grouped[row.order_id]) grouped[row.order_id] = []
+        grouped[row.order_id].push(row)
+      }
+      setOrderItemsMap(grouped)
+    }
+
     if (purchRes.data) setPurchases(purchRes.data)
+    if (!memberRes.error && memberRes.data) {
+      setMembers(memberRes.data)
+    }
 
     const loadedEvents: CafeEvent[] = eventRes.data || []
     setEvents(loadedEvents)
@@ -365,9 +504,16 @@ export default function CafePosPage() {
 
   const handleOpenReceiptFromOrder = async (order: OrderRow) => {
     setLoadingReceiptId(order.id)
+    const cachedItems = orderItemsMap[order.id]
+    if (cachedItems && cachedItems.length > 0) {
+      setReceiptData({ order, items: cachedItems })
+      setLoadingReceiptId(null)
+      return
+    }
+
     const { data: orderItems } = await supabase
       .from('order_items')
-      .select('id, product_name, qty, unit_price, line_total, notes')
+      .select('id, order_id, product_name, qty, unit_price, line_total, notes')
       .eq('order_id', order.id)
 
     setReceiptData({
@@ -379,6 +525,38 @@ export default function CafePosPage() {
 
   const handlePrintReceipt = () => {
     window.print()
+  }
+
+  const buildWhatsappReceiptUrl = (data: ReceiptData) => {
+    const rawPhone = data.order.customer_phone || customerPhoneInput || ''
+    const phone = normalizeWaPhone(rawPhone)
+    const lines = [
+      `*${settings.cafe_name}*`,
+      settings.receipt_address ? `${settings.receipt_address}` : '',
+      `No: ${data.order.order_number} | ${formatDateTime(data.order.created_at)}`,
+      data.order.customer_name ? `Pelanggan: ${data.order.customer_name}` : '',
+      `------------------------------`,
+      ...data.items.map(
+        (it) =>
+          `${it.qty}x ${it.product_name} = ${formatRupiah(it.line_total)}${
+            it.notes ? ` (${it.notes})` : ''
+          }`
+      ),
+      `------------------------------`,
+      `Total: *${formatRupiah(data.order.total_amount)}* (${data.order.payment_method.toUpperCase()})`,
+      typeof data.memberVisitCount === 'number'
+        ? `Progres Member: ${data.memberVisitCount}x transaksi${
+            memberPromo.enabled ? ` (Target promo: ${memberPromo.targetCount}x)` : ''
+          }`
+        : '',
+      data.rewardUnlocked
+        ? `Selamat! Anda mencapai target ${memberPromo.targetCount}x transaksi & berhak diskon member!`
+        : '',
+      settings.receipt_footer || '',
+    ].filter(Boolean)
+
+    const encodedText = encodeURIComponent(lines.join('\n'))
+    return phone ? `https://wa.me/${phone}?text=${encodedText}` : `https://wa.me/?text=${encodedText}`
   }
 
   const handleSelectActiveEvent = async (ev: CafeEvent | null) => {
@@ -434,6 +612,43 @@ export default function CafePosPage() {
       setEvents((prev) => prev.filter((item) => item.id !== ev.id))
       setStatusMessage(`Event "${ev.name}" dihapus.`)
     }
+  }
+
+  const handleAddMemberManual = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const cleanPhone = normalizeWaPhone(newMemberPhone)
+    if (!cleanPhone) return
+
+    const existing = members.find((m) => normalizeWaPhone(m.phone) === cleanPhone)
+    if (existing) {
+      setStatusMessage(`Nomor ${cleanPhone} sudah terdaftar (${existing.name || 'Tanpa Nama'}).`)
+      return
+    }
+
+    const newRec: MemberRecord = {
+      id: `mem-${Date.now()}`,
+      name: newMemberName.trim() || null,
+      phone: cleanPhone,
+      visit_count: 0,
+      total_spend: 0,
+      created_at: new Date().toISOString(),
+    }
+
+    const { data, error } = await supabase
+      .from('members')
+      .insert({
+        name: newRec.name,
+        phone: newRec.phone,
+        visit_count: 0,
+        total_spend: 0,
+      })
+      .select()
+      .single()
+
+    setMembers((prev) => [!error && data ? data : newRec, ...prev])
+    setNewMemberName('')
+    setNewMemberPhone('')
+    setStatusMessage(`Member ${newRec.name || newRec.phone} berhasil dicatat.`)
   }
 
   const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -549,7 +764,8 @@ export default function CafePosPage() {
           item.product.id === product.id &&
           item.selectedVariant === defaultVariant &&
           item.unitPrice === basePrice &&
-          item.note.trim() === ''
+          item.note.trim() === '' &&
+          !item.served
       )
 
       if (existingIndex > -1) {
@@ -567,6 +783,7 @@ export default function CafePosPage() {
           unitPrice: basePrice,
           note: '',
           qty: 1,
+          served: false,
         },
       ]
     })
@@ -595,12 +812,93 @@ export default function CafePosPage() {
     )
   }
 
+  const toggleCartServed = (lineId: string) => {
+    setCart((prev) =>
+      prev.map((item) =>
+        item.lineId === lineId ? { ...item, served: !item.served } : item
+      )
+    )
+  }
+
   const updateQty = (lineId: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((item) => (item.lineId === lineId ? { ...item, qty: item.qty + delta } : item))
         .filter((item) => item.qty > 0)
     )
+  }
+
+  const handleSaveOpenBill = () => {
+    if (cart.length === 0) return
+    const label =
+      billLabelInput.trim() ||
+      customerNameInput.trim() ||
+      `Bill #${openBills.length + 1}`
+
+    const record: OpenBillRecord = {
+      id: activeOpenBillId || `bill-${Date.now()}`,
+      bill_label: label,
+      customer_name: customerNameInput.trim(),
+      customer_phone: customerPhoneInput.trim(),
+      member_id: selectedMemberId,
+      discount_percent: Number(discountPercentInput) || 0,
+      items: cart,
+      created_at: new Date().toISOString(),
+    }
+
+    setOpenBills((prev) => {
+      const exists = prev.some((b) => b.id === record.id)
+      if (exists) {
+        return prev.map((b) => (b.id === record.id ? record : b))
+      }
+      return [record, ...prev]
+    })
+
+    setCart([])
+    setActiveOpenBillId(null)
+    setBillLabelInput('')
+    setCustomerNameInput('')
+    setCustomerPhoneInput('')
+    setSelectedMemberId(null)
+    setStatusMessage(`Open Bill "${label}" disimpan. Bisa dibuka kembali kapan saja.`)
+  }
+
+  const handleLoadOpenBill = (bill: OpenBillRecord) => {
+    setCart(bill.items || [])
+    setActiveOpenBillId(bill.id)
+    setBillLabelInput(bill.bill_label)
+    setCustomerNameInput(bill.customer_name || '')
+    setCustomerPhoneInput(bill.customer_phone || '')
+    setSelectedMemberId(bill.member_id || null)
+    if (bill.discount_percent > 0) {
+      setDiscountPercentInput(String(bill.discount_percent))
+    }
+    setStatusMessage(`Open Bill "${bill.bill_label}" dimuat ke keranjang.`)
+  }
+
+  const handleDeleteOpenBill = (billId: string) => {
+    setOpenBills((prev) => prev.filter((b) => b.id !== billId))
+    if (activeOpenBillId === billId) {
+      setActiveOpenBillId(null)
+    }
+  }
+
+  const handleCustomerPhoneChange = (rawVal: string) => {
+    setCustomerPhoneInput(rawVal)
+    const norm = normalizeWaPhone(rawVal)
+    if (!norm) {
+      setSelectedMemberId(null)
+      return
+    }
+    const found = members.find((m) => normalizeWaPhone(m.phone) === norm)
+    if (found) {
+      setSelectedMemberId(found.id)
+      if (!customerNameInput && found.name) {
+        setCustomerNameInput(found.name)
+      }
+    } else {
+      setSelectedMemberId(null)
+    }
   }
 
   const handleDiscountPercentChange = (rawVal: string) => {
@@ -631,6 +929,74 @@ export default function CafePosPage() {
     setStatusMessage('')
 
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}`
+    const normPhone = normalizeWaPhone(customerPhoneInput)
+    const trimmedName = customerNameInput.trim()
+
+    let resolvedMember: MemberRecord | null = null
+    if (normPhone || trimmedName) {
+      const existing =
+        members.find((m) => normPhone && normalizeWaPhone(m.phone) === normPhone) ||
+        members.find(
+          (m) => trimmedName && (m.name || '').toLowerCase() === trimmedName.toLowerCase()
+        ) ||
+        null
+
+      const nextVisits = (existing?.visit_count || 0) + 1
+      const nextSpend = (existing?.total_spend || 0) + grandTotal
+
+      if (existing) {
+        resolvedMember = {
+          ...existing,
+          name: trimmedName || existing.name,
+          phone: normPhone || existing.phone,
+          visit_count: nextVisits,
+          total_spend: nextSpend,
+        }
+        await supabase
+          .from('members')
+          .update({
+            name: resolvedMember.name,
+            visit_count: nextVisits,
+            total_spend: nextSpend,
+          })
+          .eq('id', existing.id)
+
+        setMembers((prev) =>
+          prev.map((m) => (m.id === existing.id ? resolvedMember! : m))
+        )
+      } else {
+        resolvedMember = {
+          id: `mem-${Date.now()}`,
+          name: trimmedName || null,
+          phone: normPhone || trimmedName,
+          visit_count: 1,
+          total_spend: grandTotal,
+          created_at: new Date().toISOString(),
+        }
+        const { data: insertedMember, error: memErr } = await supabase
+          .from('members')
+          .insert({
+            name: resolvedMember.name,
+            phone: resolvedMember.phone,
+            visit_count: 1,
+            total_spend: grandTotal,
+          })
+          .select()
+          .single()
+
+        if (!memErr && insertedMember) {
+          resolvedMember = insertedMember
+        }
+        setMembers((prev) => [resolvedMember!, ...prev])
+      }
+    }
+
+    const rewardUnlocked = Boolean(
+      memberPromo.enabled &&
+        resolvedMember &&
+        memberPromo.targetCount > 0 &&
+        resolvedMember.visit_count % memberPromo.targetCount === 0
+    )
 
     const { data: createdOrder, error: orderError } = await supabase
       .from('orders')
@@ -656,10 +1022,19 @@ export default function CafePosPage() {
       return
     }
 
+    const enrichedOrder: OrderRow = {
+      ...createdOrder,
+      customer_name: trimmedName || resolvedMember?.name || null,
+      customer_phone: normPhone || resolvedMember?.phone || null,
+      member_id: resolvedMember?.id || null,
+    }
+
     const itemsPayload = cart.map((item) => ({
       order_id: createdOrder.id,
       product_id: item.product.id,
-      product_name: `${item.product.name} (${item.selectedVariant})`,
+      product_name: `${item.product.name} (${item.selectedVariant})${
+        item.served ? ' [Sudah Keluar]' : ' [Belum Keluar]'
+      }`,
       qty: item.qty,
       unit_price: item.unitPrice,
       unit_hpp: item.product.hpp,
@@ -672,17 +1047,34 @@ export default function CafePosPage() {
       .insert(itemsPayload)
       .select()
 
+    const finalItems = insertedItems && insertedItems.length > 0 ? insertedItems : itemsPayload
+
     setReceiptData({
-      order: createdOrder,
-      items: insertedItems && insertedItems.length > 0 ? insertedItems : itemsPayload,
+      order: enrichedOrder,
+      items: finalItems,
+      memberVisitCount: resolvedMember?.visit_count,
+      rewardUnlocked,
     })
 
+    if (activeOpenBillId) {
+      setOpenBills((prev) => prev.filter((b) => b.id !== activeOpenBillId))
+      setActiveOpenBillId(null)
+      setBillLabelInput('')
+    }
+
     setCart([])
+    setCustomerNameInput('')
+    setCustomerPhoneInput('')
+    setSelectedMemberId(null)
     setDiscountPercentInput(activeEvent ? String(activeEvent.discount_percent) : '0')
     setAmountPaidInput('')
     setIsSubmittingOrder(false)
     setStatusMessage(
-      `Transaksi ${orderNumber} tersimpan${activeEvent ? ` (Event: ${activeEvent.name})` : ''}! Kembalian: ${formatRupiah(changeAmount)}`
+      `Transaksi ${orderNumber} tersimpan${
+        rewardUnlocked
+          ? ` — Member mencapai target ${memberPromo.targetCount}x transaksi (berhak diskon)!`
+          : ''
+      }`
     )
     await loadInitialData()
   }
@@ -826,9 +1218,26 @@ export default function CafePosPage() {
   const effectiveShowLogoOnReceipt = activeTab === 'theme' ? showLogoOnReceiptInput : settings.show_logo_on_receipt
 
   const { startDate: reportStart, endDate: reportEnd, label: reportRangeLabel } =
-    getReportDateRange(reportPreset, customStartDate, customEndDate)
+    getReportDateRange(reportPreset, customStartDate, customEndDate, clientNow)
 
-  const filteredOrders = orders.filter((o) => isWithinRange(o.created_at, reportStart, reportEnd))
+  const filteredOrders = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase()
+    return orders.filter((o) => {
+      if (!isWithinRange(o.created_at, reportStart, reportEnd)) return false
+      if (!q) return true
+      const itemsText = (orderItemsMap[o.id] || [])
+        .map((it) => `${it.product_name} ${it.notes || ''}`)
+        .join(' ')
+        .toLowerCase()
+      return (
+        o.order_number.toLowerCase().includes(q) ||
+        (o.cashier_name || '').toLowerCase().includes(q) ||
+        (o.customer_name || '').toLowerCase().includes(q) ||
+        itemsText.includes(q)
+      )
+    })
+  }, [orders, reportStart, reportEnd, reportSearch, orderItemsMap])
+
   const filteredPurchases = purchases.filter((p) =>
     isWithinRange(p.created_at || p.purchase_date, reportStart, reportEnd)
   )
@@ -871,6 +1280,12 @@ export default function CafePosPage() {
             <span className="text-zinc-500">Kasir</span>
             <span>{receiptData.order.cashier_name || '-'}</span>
           </div>
+          {receiptData.order.customer_name && (
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Pelanggan</span>
+              <span className="font-semibold">{receiptData.order.customer_name}</span>
+            </div>
+          )}
           <div className="flex justify-between">
             <span className="text-zinc-500">Bayar</span>
             <span className="uppercase font-medium">{receiptData.order.payment_method}</span>
@@ -927,24 +1342,40 @@ export default function CafePosPage() {
               </div>
             </>
           )}
+          {typeof receiptData.memberVisitCount === 'number' && (
+            <div className="pt-1 text-[10px] text-emerald-700 font-semibold">
+              Progres Member: {receiptData.memberVisitCount}x transaksi
+              {receiptData.rewardUnlocked
+                ? ` — Target ${memberPromo.targetCount}x tercapai (Diskon Member Aktif!)`
+                : ''}
+            </div>
+          )}
         </div>
 
         <p className="text-center text-[11px] text-zinc-600 pt-3 leading-snug whitespace-pre-line">
           {effectiveReceiptFooter}
         </p>
 
-        <div className="mt-4 flex gap-2 font-sans print:hidden">
+        <div className="mt-4 flex flex-wrap gap-2 font-sans print:hidden">
+          <a
+            href={buildWhatsappReceiptUrl(receiptData)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold text-center cursor-pointer"
+          >
+            Kirim WA
+          </a>
           <button
             type="button"
             onClick={handlePrintReceipt}
-            className="flex-1 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
           >
-            Cetak Struk ({effectiveReceiptWidth})
+            Cetak ({effectiveReceiptWidth})
           </button>
           <button
             type="button"
             onClick={() => setReceiptData(null)}
-            className="px-4 py-2.5 rounded-xl bg-zinc-200 hover:bg-zinc-300 text-zinc-900 text-xs font-semibold cursor-pointer"
+            className="px-3.5 py-2.5 rounded-xl bg-zinc-200 hover:bg-zinc-300 text-zinc-900 text-xs font-semibold cursor-pointer"
           >
             Tutup
           </button>
@@ -997,7 +1428,7 @@ export default function CafePosPage() {
           </p>
           <h1 className="text-2xl font-bold mt-1">Masuk dengan PIN Staf</h1>
           <p className="text-sm text-stone-400 mt-1">
-            Masukkan PIN untuk mengakses kasir, event promo, menu, dan laporan.
+            Masukkan PIN untuk mengakses kasir, event promo, member, menu, dan laporan.
           </p>
 
           <form onSubmit={handlePinLogin} className="mt-6 space-y-4">
@@ -1076,6 +1507,7 @@ export default function CafePosPage() {
           {[
             { id: 'pos', label: 'Kasir (POS)' },
             { id: 'events', label: activeEvent ? `Event: ${activeEvent.name} (${activeEvent.discount_percent}%)` : 'Event' },
+            { id: 'members', label: `Member (${members.length})` },
             { id: 'menu', label: 'Menu & Varian' },
             { id: 'purchases', label: 'Pembelian' },
             { id: 'report', label: 'Laporan' },
@@ -1217,10 +1649,10 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 1: KASIR (POS) */}
+      {/* TAB 1: KASIR (POS) + OPEN BILL + STATUS ITEM KELUAR/BELUM */}
       {activeTab === 'pos' && (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 p-6 print:hidden">
-          <div className="lg:col-span-2 space-y-4">
+          <div className="lg:col-span-2 space-y-5">
             <div className="flex flex-wrap gap-2">
               {categories.map((cat) => (
                 <button
@@ -1275,6 +1707,62 @@ export default function CafePosPage() {
                 )
               })}
             </div>
+
+            {/* Daftar Open Bill Aktif */}
+            <div
+              style={{ backgroundColor: activeCard }}
+              className="border border-stone-800 rounded-2xl p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm">Open Bill Tersimpan ({openBills.length})</h3>
+                {activeOpenBillId && (
+                  <span className="text-xs text-emerald-400 font-semibold">
+                    Sedang mengedit bill aktif
+                  </span>
+                )}
+              </div>
+              {openBills.length === 0 ? (
+                <p className="text-xs text-stone-500">
+                  Belum ada open bill. Klik &quot;Simpan Open Bill&quot; di panel kanan jika pelanggan pesan dulu lalu bayar belakangan.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {openBills.map((bill) => {
+                    const billTotal = bill.items.reduce((s, i) => s + i.unitPrice * i.qty, 0)
+                    const servedCount = bill.items.filter((i) => i.served).length
+                    return (
+                      <div
+                        key={bill.id}
+                        className="bg-black/40 border border-stone-800 rounded-xl p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold truncate">{bill.bill_label}</p>
+                          <p className="text-[11px] text-stone-400 truncate">
+                            {bill.items.reduce((s, i) => s + i.qty, 0)} item • Keluar: {servedCount}/{bill.items.length} • {formatRupiah(billTotal)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadOpenBill(bill)}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-stone-800 hover:bg-stone-700 cursor-pointer"
+                          >
+                            Buka
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteOpenBill(bill.id)}
+                            className="px-2 py-1 rounded-lg text-[11px] text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           <div
@@ -1285,6 +1773,31 @@ export default function CafePosPage() {
               <h2 className="font-bold text-lg border-b border-stone-800 pb-3">
                 Pesanan Aktif ({cart.reduce((s, i) => s + i.qty, 0)} item)
               </h2>
+
+              {/* Opsional: Pelanggan / Member & Label Open Bill */}
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={customerPhoneInput}
+                  onChange={(e) => handleCustomerPhoneChange(e.target.value)}
+                  placeholder="No. WA / Member (opsional)"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+                />
+                <input
+                  type="text"
+                  value={customerNameInput}
+                  onChange={(e) => setCustomerNameInput(e.target.value)}
+                  placeholder="Nama (opsional)"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+                />
+              </div>
+              <input
+                type="text"
+                value={billLabelInput}
+                onChange={(e) => setBillLabelInput(e.target.value)}
+                placeholder="Label Open Bill (opsional, misal: Meja 2 / Faris)"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+              />
 
               <div className="mt-4 space-y-3 max-h-80 overflow-y-auto pr-1">
                 {cart.length === 0 ? (
@@ -1326,26 +1839,40 @@ export default function CafePosPage() {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap gap-1.5">
-                          {variantChoices.map((v) => (
-                            <button
-                              key={v}
-                              type="button"
-                              onClick={() => updateCartVariant(item.lineId, v)}
-                              style={
-                                item.selectedVariant === v
-                                  ? { backgroundColor: activeAccent, color: accentTextColor }
-                                  : undefined
-                              }
-                              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
-                                item.selectedVariant === v
-                                  ? 'font-semibold'
-                                  : 'bg-black/40 text-stone-400 border border-stone-800 hover:border-stone-700'
-                              }`}
-                            >
-                              {v}
-                            </button>
-                          ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {variantChoices.map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => updateCartVariant(item.lineId, v)}
+                                style={
+                                  item.selectedVariant === v
+                                    ? { backgroundColor: activeAccent, color: accentTextColor }
+                                    : undefined
+                                }
+                                className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                                  item.selectedVariant === v
+                                    ? 'font-semibold'
+                                    : 'bg-black/40 text-stone-400 border border-stone-800 hover:border-stone-700'
+                                }`}
+                              >
+                                {v}
+                              </button>
+                            ))}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleCartServed(item.lineId)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                              item.served
+                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-700'
+                                : 'bg-amber-950/60 text-amber-300 border border-amber-800/70'
+                            }`}
+                          >
+                            {item.served ? 'Sudah Keluar' : 'Belum Keluar'}
+                          </button>
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -1475,14 +2002,24 @@ export default function CafePosPage() {
                 </div>
               )}
 
-              <button
-                disabled={cart.length === 0 || isSubmittingOrder}
-                onClick={handleCheckout}
-                style={{ backgroundColor: activeAccent, color: accentTextColor }}
-                className="w-full py-3 rounded-xl disabled:opacity-40 font-bold transition hover:opacity-90 cursor-pointer"
-              >
-                {isSubmittingOrder ? 'Menyimpan...' : 'Simpan & Tampilkan Struk'}
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={cart.length === 0}
+                  onClick={handleSaveOpenBill}
+                  className="py-3 rounded-xl bg-black/50 hover:bg-black/70 border border-stone-700 disabled:opacity-40 font-bold text-xs transition cursor-pointer"
+                >
+                  Simpan Open Bill
+                </button>
+                <button
+                  disabled={cart.length === 0 || isSubmittingOrder}
+                  onClick={handleCheckout}
+                  style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                  className="py-3 rounded-xl disabled:opacity-40 font-bold text-xs transition hover:opacity-90 cursor-pointer"
+                >
+                  {isSubmittingOrder ? 'Menyimpan...' : 'Bayar & Cetak Struk'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1616,6 +2153,187 @@ export default function CafePosPage() {
                   </div>
                 )
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB MEMBER & PENGATURAN PROMO */}
+      {activeTab === 'members' && (
+        <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
+          <div className="space-y-5">
+            <form
+              onSubmit={handleAddMemberManual}
+              style={{ backgroundColor: activeCard }}
+              className="border border-stone-800 rounded-2xl p-5 space-y-3"
+            >
+              <h2 className="font-bold text-base">Catat Member Baru</h2>
+              <p className="text-xs text-stone-400">
+                Saat transaksi di kasir, nomor HP / nama juga otomatis tercatat meski tidak diisi di sini dulu.
+              </p>
+              <input
+                type="text"
+                required
+                value={newMemberPhone}
+                onChange={(e) => setNewMemberPhone(e.target.value)}
+                placeholder="Nomor WhatsApp (misal: 0812...)"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+              />
+              <input
+                type="text"
+                value={newMemberName}
+                onChange={(e) => setNewMemberName(e.target.value)}
+                placeholder="Nama Pelanggan (opsional)"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+              />
+              <button
+                type="submit"
+                style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                className="w-full py-2.5 rounded-xl font-semibold text-xs cursor-pointer"
+              >
+                Simpan Member
+              </button>
+            </form>
+
+            <div
+              style={{ backgroundColor: activeCard }}
+              className="border border-stone-800 rounded-2xl p-5 space-y-3"
+            >
+              <h2 className="font-bold text-base">Pengaturan Promo Pembelian ke-N</h2>
+              <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={memberPromo.enabled}
+                  onChange={(e) =>
+                    setMemberPromo((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                />
+                Aktifkan notifikasi reward member
+              </label>
+              <div>
+                <label className="block text-xs text-stone-400 mb-1">
+                  Target Kelipatan Pembelian (contoh: 10)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={memberPromo.targetCount}
+                  onChange={(e) =>
+                    setMemberPromo((prev) => ({
+                      ...prev,
+                      targetCount: Math.max(1, Number(e.target.value) || 10),
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-stone-400 mb-1">Diskon (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={memberPromo.discountPercent}
+                    onChange={(e) =>
+                      setMemberPromo((prev) => ({
+                        ...prev,
+                        discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-stone-400 mb-1">Atau Nominal (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={memberPromo.discountNominal}
+                    onChange={(e) =>
+                      setMemberPromo((prev) => ({
+                        ...prev,
+                        discountNominal: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{ backgroundColor: activeCard }}
+            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5"
+          >
+            <h2 className="font-bold text-lg mb-4">Daftar Member ({members.length})</h2>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <tr>
+                    <th className="py-2">Nama</th>
+                    <th className="py-2">No. WA</th>
+                    <th className="py-2">Transaksi</th>
+                    <th className="py-2 text-right">Total Belanja</th>
+                    <th className="py-2 text-right">Info WA</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-800/70">
+                  {members.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-xs text-stone-500">
+                        Belum ada data member tercatat.
+                      </td>
+                    </tr>
+                  ) : (
+                    members.map((m) => {
+                      const hitTarget =
+                        memberPromo.enabled &&
+                        memberPromo.targetCount > 0 &&
+                        m.visit_count > 0 &&
+                        m.visit_count % memberPromo.targetCount === 0
+                      const waNum = normalizeWaPhone(m.phone)
+                      const msg = encodeURIComponent(
+                        hitTarget
+                          ? `Halo ${m.name || 'Kak'}, transaksi ke-${m.visit_count} di ${settings.cafe_name} sudah tercapai! Anda berhak mendapat promo/diskon member.`
+                          : `Halo ${m.name || 'Kak'}, progres transaksi Anda di ${settings.cafe_name} saat ini ${m.visit_count}x (target promo: ${memberPromo.targetCount}x).`
+                      )
+                      return (
+                        <tr key={m.id}>
+                          <td className="py-2.5 font-medium">{m.name || '-'}</td>
+                          <td className="py-2.5 font-mono text-xs text-stone-300">{m.phone}</td>
+                          <td className="py-2.5 text-xs">
+                            <span className="font-bold">{m.visit_count}x</span>
+                            {hitTarget && (
+                              <span className="ml-2 px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-semibold">
+                                Target {memberPromo.targetCount}x Tercapai
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ color: activeAccent }} className="py-2.5 text-right font-semibold">
+                            {formatRupiah(m.total_spend)}
+                          </td>
+                          <td className="py-2.5 text-right">
+                            {waNum ? (
+                              <a
+                                href={`https://wa.me/${waNum}?text=${msg}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800 hover:bg-emerald-900 inline-block"
+                              >
+                                Chat WA
+                              </a>
+                            ) : (
+                              <span className="text-xs text-stone-500">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -1909,10 +2627,9 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 5: LAPORAN */}
+      {/* TAB 5: LAPORAN + RINCIAN ITEM PER PESANAN */}
       {activeTab === 'report' && (
         <div className="p-6 space-y-6 print:hidden">
-          {/* Panel Filter Periode Laporan */}
           <div
             style={{ backgroundColor: activeCard }}
             className="border border-stone-800 rounded-2xl p-5 space-y-4"
@@ -1921,7 +2638,10 @@ export default function CafePosPage() {
               <div>
                 <h2 className="font-bold text-base">Filter Periode Laporan</h2>
                 <p className="text-xs text-stone-400">
-                  Menampilkan data: <span style={{ color: activeAccent }} className="font-semibold">{reportRangeLabel}</span>
+                  Menampilkan data:{' '}
+                  <span style={{ color: activeAccent }} className="font-semibold">
+                    {reportRangeLabel}
+                  </span>
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -2005,56 +2725,87 @@ export default function CafePosPage() {
             </div>
           </div>
 
-          <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
-            <h2 className="font-bold text-lg mb-4">
-              Riwayat Transaksi Penjualan ({filteredOrders.length} transaksi)
-            </h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
-                  <tr>
-                    <th className="py-2">No. Order</th>
-                    <th className="py-2">Tanggal</th>
-                    <th className="py-2">Kasir</th>
-                    <th className="py-2">Event</th>
-                    <th className="py-2">Metode</th>
-                    <th className="py-2 text-right">Total</th>
-                    <th className="py-2 text-right">Struk</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-800/70">
-                  {filteredOrders.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-6 text-center text-xs text-stone-500">
-                        Tidak ada transaksi pada periode yang dipilih.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredOrders.map((o) => (
-                      <tr key={o.id}>
-                        <td className="py-2.5 font-mono text-xs">{o.order_number}</td>
-                        <td className="py-2.5 text-xs text-stone-400">{formatDateTime(o.created_at)}</td>
-                        <td className="py-2.5">{o.cashier_name || '-'}</td>
-                        <td className="py-2.5 text-xs text-stone-300">{o.event_name || '-'}</td>
-                        <td className="py-2.5 uppercase text-xs text-stone-400">{o.payment_method}</td>
-                        <td className="py-2.5 text-right font-semibold text-emerald-400">
-                          {formatRupiah(o.total_amount)}
-                        </td>
-                        <td className="py-2.5 text-right">
+          <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-bold text-lg">
+                Riwayat Transaksi & Rincian Item ({filteredOrders.length} transaksi)
+              </h2>
+              <input
+                type="text"
+                value={reportSearch}
+                onChange={(e) => setReportSearch(e.target.value)}
+                placeholder="Cari no. order, nama/kasir, atau menu..."
+                className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-full sm:w-72"
+              />
+            </div>
+
+            <div className="space-y-3">
+              {filteredOrders.length === 0 ? (
+                <p className="py-6 text-center text-xs text-stone-500">
+                  Tidak ada transaksi pada periode atau pencarian yang dipilih.
+                </p>
+              ) : (
+                filteredOrders.map((o) => {
+                  const items = orderItemsMap[o.id] || []
+                  return (
+                    <div
+                      key={o.id}
+                      className="bg-black/40 border border-stone-800 rounded-xl p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-stone-100">{o.order_number}</span>
+                          <span className="text-stone-400">• {formatDateTime(o.created_at)}</span>
+                          <span className="text-stone-300">• Kasir: {o.cashier_name || '-'}</span>
+                          {o.customer_name && (
+                            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-200 font-semibold">
+                              {o.customer_name}
+                            </span>
+                          )}
+                          {o.event_name && (
+                            <span className="text-amber-300">• Event: {o.event_name}</span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <span className="uppercase text-xs text-stone-400">{o.payment_method}</span>
+                          <span className="font-bold text-sm text-emerald-400">
+                            {formatRupiah(o.total_amount)}
+                          </span>
                           <button
                             type="button"
                             disabled={loadingReceiptId === o.id}
                             onClick={() => handleOpenReceiptFromOrder(o)}
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-black/40 hover:bg-black/60 text-stone-200 border border-stone-700 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-black/50 hover:bg-black/70 text-stone-200 border border-stone-700 cursor-pointer"
                           >
                             {loadingReceiptId === o.id ? 'Memuat...' : 'Lihat Struk'}
                           </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-stone-800/80 text-xs text-stone-300">
+                        {items.length === 0 ? (
+                          <span className="text-stone-500 italic">Rincian item belum tercatat</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {items.map((it, idx) => (
+                              <span
+                                key={it.id || idx}
+                                className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-stone-200"
+                              >
+                                <strong>{it.qty}x</strong> {it.product_name}
+                                {it.notes ? (
+                                  <span className="text-stone-400 italic"> ({it.notes})</span>
+                                ) : null}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })
+              )}
             </div>
           </div>
         </div>
