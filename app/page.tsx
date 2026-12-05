@@ -164,7 +164,35 @@ type MonthlyBalanceRow = {
   netCashFlow: number
 }
 
+const DEFAULT_OPERATIONAL_USER: StaffProfile = {
+  id: 'ops-default',
+  full_name: 'Operasional Harian',
+  pin_code: '0000',
+  role: 'cashier',
+}
+
 const THEME_PRESETS = [
+  {
+    key: 'cream-brown',
+    label: 'Cream & Espresso Coklat',
+    accent: '#e6d5c1',
+    bg: '#16110e',
+    card: '#241c17',
+  },
+  {
+    key: 'latte-caramel',
+    label: 'Warm Latte & Caramel',
+    accent: '#e8c396',
+    bg: '#19130f',
+    card: '#292019',
+  },
+  {
+    key: 'mocha-monochrome',
+    label: 'Dark Roast Mocha',
+    accent: '#d6c7b8',
+    bg: '#110e0c',
+    card: '#1f1a17',
+  },
   {
     key: 'industrial',
     label: 'Industrial Monochrome',
@@ -172,37 +200,16 @@ const THEME_PRESETS = [
     bg: '#09090b',
     card: '#18181b',
   },
-  {
-    key: 'amber',
-    label: 'Warm Espresso Amber',
-    accent: '#f59e0b',
-    bg: '#0c0a09',
-    card: '#1c1917',
-  },
-  {
-    key: 'cream',
-    label: 'Cream & Brown Earth',
-    accent: '#d6bfa9',
-    bg: '#14110f',
-    card: '#231e1a',
-  },
-  {
-    key: 'emerald',
-    label: 'Matcha Emerald',
-    accent: '#34d399',
-    bg: '#07110e',
-    card: '#11221d',
-  },
 ]
 
 const DEFAULT_SETTINGS: AppSettings = {
   id: 1,
   cafe_name: 'NISKARA COFFEE',
   logo_url: null,
-  theme_preset: 'industrial',
-  accent_color: '#e4e4e7',
-  bg_color: '#09090b',
-  card_color: '#18181b',
+  theme_preset: 'cream-brown',
+  accent_color: '#e6d5c1',
+  bg_color: '#16110e',
+  card_color: '#241c17',
   active_event_id: null,
   receipt_width: '58mm',
   receipt_address: 'Kota Metro, Lampung',
@@ -345,6 +352,82 @@ const isLightHex = (hex: string) => {
   return luminance > 0.62
 }
 
+const rgbToHex = (r: number, g: number, b: number) => {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)))
+  return `#${[clamp(r), clamp(g), clamp(b)]
+    .map((v) => v.toString(16).padStart(2, '0'))
+    .join('')}`
+}
+
+const extractPaletteFromDataUrl = (
+  dataUrl: string
+): Promise<{ bg: string; card: string; accent: string }> => {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = 48
+        canvas.height = 48
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve({ bg: '#16110e', card: '#241c17', accent: '#e6d5c1' })
+          return
+        }
+        ctx.drawImage(img, 0, 0, 48, 48)
+        const { data } = ctx.getImageData(0, 0, 48, 48)
+        let rSum = 0
+        let gSum = 0
+        let bSum = 0
+        let count = 0
+        let brightest = { lum: -1, r: 230, g: 213, b: 193 }
+
+        for (let i = 0; i < data.length; i += 4) {
+          const alpha = data[i + 3]
+          if (alpha < 128) continue
+          const r = data[i]
+          const g = data[i + 1]
+          const b = data[i + 2]
+          rSum += r
+          gSum += g
+          bSum += b
+          count++
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b
+          if (lum > brightest.lum) {
+            brightest = { lum, r, g, b }
+          }
+        }
+
+        if (count === 0) {
+          resolve({ bg: '#16110e', card: '#241c17', accent: '#e6d5c1' })
+          return
+        }
+
+        const avgR = rSum / count
+        const avgG = gSum / count
+        const avgB = bSum / count
+        const bgHex = rgbToHex(avgR * 0.22, avgG * 0.19, avgB * 0.16)
+        const cardHex = rgbToHex(avgR * 0.34, avgG * 0.29, avgB * 0.25)
+        const accentHex =
+          brightest.lum > 140
+            ? rgbToHex(brightest.r, brightest.g, brightest.b)
+            : rgbToHex(
+                Math.min(245, avgR * 1.15 + 45),
+                Math.min(238, avgG * 1.12 + 38),
+                Math.min(225, avgB * 1.08 + 30)
+              )
+
+        resolve({ bg: bgHex, card: cardHex, accent: accentHex })
+      } catch {
+        resolve({ bg: '#16110e', card: '#241c17', accent: '#e6d5c1' })
+      }
+    }
+    img.onerror = () => resolve({ bg: '#16110e', card: '#241c17', accent: '#e6d5c1' })
+    img.src = dataUrl
+  })
+}
+
 const parseVariantLabels = (variantInfo: string | null): string[] => {
   if (!variantInfo || !variantInfo.trim()) {
     return ['Regular', 'Ice', 'Hot']
@@ -388,6 +471,7 @@ export default function CafePosPage() {
   const [pinInput, setPinInput] = useState('')
   const [authError, setAuthError] = useState('')
   const [currentUser, setCurrentUser] = useState<StaffProfile | null>(null)
+  const [isSharedOpsSession, setIsSharedOpsSession] = useState(false)
   const [staffList, setStaffList] = useState<StaffProfile[]>([])
 
   const [activeTab, setActiveTab] = useState<
@@ -482,7 +566,6 @@ export default function CafePosPage() {
   const [customStartDate, setCustomStartDate] = useState('')
   const [customEndDate, setCustomEndDate] = useState('')
 
-  // Pembagian Hak Akses Berdasarkan Role
   const isOwner = currentUser?.role === 'owner'
   const isManagerOrOwner = currentUser?.role === 'owner' || currentUser?.role === 'manager'
 
@@ -546,15 +629,19 @@ export default function CafePosPage() {
 
   useEffect(() => {
     if (currentUser) {
-      setAttendanceStaffId(currentUser.id)
-      // Pastikan tab yang aktif selalu sesuai izin role saat berpindah akun
+      if (isSharedOpsSession) {
+        setAttendanceStaffId((prev) => prev || '')
+      } else {
+        setAttendanceStaffId(currentUser.id)
+      }
+
       if (currentUser.role === 'cashier' && !['pos', 'attendance', 'members'].includes(activeTab)) {
         setActiveTab('pos')
       } else if (currentUser.role === 'manager' && ['events', 'theme'].includes(activeTab)) {
         setActiveTab('pos')
       }
     }
-  }, [currentUser, activeTab])
+  }, [currentUser, isSharedOpsSession, activeTab])
 
   const applySettingsToForm = (cfg: AppSettings) => {
     const normalized: AppSettings = {
@@ -683,15 +770,27 @@ export default function CafePosPage() {
     loadInitialData()
   }, [])
 
-  // Kasir hanya bisa absen untuk akun sendiri; Manager/Owner bisa pilih staf lain
+  const selectableWorkers = useMemo(() => {
+    const filtered = staffList.filter((s) => s.id !== DEFAULT_OPERATIONAL_USER.id)
+    if (filtered.length > 0) return filtered
+    return [
+      { id: 'worker-muhyi', full_name: 'Muhyi', pin_code: '', role: 'cashier' as const },
+      { id: 'worker-faris', full_name: 'Faris', pin_code: '', role: 'cashier' as const },
+    ]
+  }, [staffList])
+
   const targetAttendanceStaff: StaffProfile | null = useMemo(() => {
+    if (!currentUser) return null
+    if (isSharedOpsSession) {
+      if (!attendanceStaffId) return null
+      return selectableWorkers.find((s) => s.id === attendanceStaffId) || null
+    }
     if (!isManagerOrOwner) return currentUser
     if (attendanceStaffId) {
-      const matched = staffList.find((s) => s.id === attendanceStaffId)
-      if (matched) return matched
+      return staffList.find((s) => s.id === attendanceStaffId) || currentUser
     }
     return currentUser
-  }, [isManagerOrOwner, attendanceStaffId, staffList, currentUser])
+  }, [currentUser, isSharedOpsSession, isManagerOrOwner, attendanceStaffId, selectableWorkers, staffList])
 
   const openAttendanceForSelectedStaff = useMemo(() => {
     if (!targetAttendanceStaff) return undefined
@@ -704,7 +803,10 @@ export default function CafePosPage() {
   }, [attendanceLogs, targetAttendanceStaff])
 
   const handleAttendanceClockIn = async () => {
-    if (!targetAttendanceStaff) return
+    if (!targetAttendanceStaff) {
+      setStatusMessage('Pilih nama pekerja Anda terlebih dahulu sebelum Absen Masuk.')
+      return
+    }
     if (openAttendanceForSelectedStaff) {
       setStatusMessage(`${targetAttendanceStaff.full_name} sudah absen masuk dan belum absen pulang.`)
       return
@@ -718,7 +820,7 @@ export default function CafePosPage() {
       role: targetAttendanceStaff.role,
       clock_in: now.toISOString(),
       clock_out: null,
-      note: attendanceNoteInput.trim() || null,
+      note: attendanceNoteInput.trim() || (isSharedOpsSession ? 'Via Akun Operasional' : null),
       date_key: toLocalDateKey(now),
     }
 
@@ -747,7 +849,10 @@ export default function CafePosPage() {
       return next
     })
     setAttendanceNoteInput('')
-    setStatusMessage(`Absen masuk tercatat untuk ${newRec.staff_name} (${formatTimeOnly(newRec.clock_in)}).`)
+    if (isSharedOpsSession) {
+      setAttendanceStaffId('')
+    }
+    setStatusMessage(`Absen masuk tercatat atas nama ${newRec.staff_name} (${formatTimeOnly(newRec.clock_in)}).`)
   }
 
   const handleAttendanceClockOut = async (record?: AttendanceRecord) => {
@@ -782,7 +887,10 @@ export default function CafePosPage() {
     }
 
     setAttendanceNoteInput('')
-    setStatusMessage(`Absen pulang tercatat untuk ${target.staff_name} (${formatTimeOnly(nowIso)}).`)
+    if (isSharedOpsSession) {
+      setAttendanceStaffId('')
+    }
+    setStatusMessage(`Absen pulang tercatat atas nama ${target.staff_name} (${formatTimeOnly(nowIso)}).`)
   }
 
   const handleDeleteAttendance = async (record: AttendanceRecord) => {
@@ -1023,16 +1131,33 @@ export default function CafePosPage() {
     setStatusMessage(`Member ${newRec.name || newRec.phone} berhasil dicatat.`)
   }
 
-  const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     const reader = new FileReader()
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        setLogoUrlInput(reader.result)
+        const dataUrl = reader.result
+        setLogoUrlInput(dataUrl)
+        const extracted = await extractPaletteFromDataUrl(dataUrl)
+        setThemePresetInput('logo-match')
+        setBgColorInput(extracted.bg)
+        setCardColorInput(extracted.card)
+        setAccentColorInput(extracted.accent)
+        setStatusMessage('Logo diunggah & palet warna disesuaikan otomatis dari warna logo.')
       }
     }
     reader.readAsDataURL(file)
+  }
+
+  const handleMatchColorsFromCurrentLogo = async () => {
+    if (!logoUrlInput.trim()) return
+    const extracted = await extractPaletteFromDataUrl(logoUrlInput.trim())
+    setThemePresetInput('logo-match')
+    setBgColorInput(extracted.bg)
+    setCardColorInput(extracted.card)
+    setAccentColorInput(extracted.accent)
+    setStatusMessage('Warna UI diselaraskan dengan warna logo.')
   }
 
   const handleSaveThemeSettings = async (e: React.FormEvent) => {
@@ -1062,14 +1187,29 @@ export default function CafePosPage() {
     }
   }
 
+  const enterSharedOperationalAccount = async () => {
+    setAuthError('')
+    setIsSharedOpsSession(true)
+    setCurrentUser(DEFAULT_OPERATIONAL_USER)
+    setAttendanceStaffId('')
+    setPinInput('')
+    await loadInitialData()
+  }
+
   const handlePinLogin = async (e: React.FormEvent) => {
     e.preventDefault()
     setAuthError('')
+    const cleanPin = pinInput.trim()
+
+    if (cleanPin === DEFAULT_OPERATIONAL_USER.pin_code) {
+      await enterSharedOperationalAccount()
+      return
+    }
 
     const { data, error } = await supabase
       .from('staff_profiles')
       .select('id, full_name, pin_code, role')
-      .eq('pin_code', pinInput.trim())
+      .eq('pin_code', cleanPin)
       .eq('is_active', true)
       .single()
 
@@ -1078,6 +1218,7 @@ export default function CafePosPage() {
       return
     }
 
+    setIsSharedOpsSession(false)
     setCurrentUser(data)
     setAttendanceStaffId(data.id)
     setPinInput('')
@@ -1609,7 +1750,7 @@ export default function CafePosPage() {
   const activeCard = activeTab === 'theme' ? cardColorInput : settings.card_color
   const activeCafeName = activeTab === 'theme' ? cafeNameInput : settings.cafe_name
   const activeLogo = activeTab === 'theme' ? logoUrlInput : settings.logo_url
-  const accentTextColor = isLightHex(activeAccent) ? '#09090b' : '#ffffff'
+  const accentTextColor = isLightHex(activeAccent) ? '#16110e' : '#f5ede3'
 
   const effectiveReceiptWidth = activeTab === 'theme' ? receiptWidthInput : settings.receipt_width
   const effectiveReceiptAddress = activeTab === 'theme' ? receiptAddressInput : settings.receipt_address
@@ -1646,7 +1787,6 @@ export default function CafePosPage() {
     [allShifts, reportStart, reportEnd]
   )
 
-  // Neraca Laporan Bulanan (Agregasi Penjualan, HPP, dan Belanja per Bulan)
   const monthlyBalanceRows = useMemo<MonthlyBalanceRow[]>(() => {
     const map: Record<string, MonthlyBalanceRow> = {}
 
@@ -1707,15 +1847,14 @@ export default function CafePosPage() {
     [attendanceLogs]
   )
 
-  // Kasir hanya melihat log absennya sendiri; Manager & Owner melihat seluruh pekerja
   const visibleAttendanceLogs = useMemo(() => {
-    if (isManagerOrOwner || !currentUser) return attendanceLogs
+    if (isSharedOpsSession || isManagerOrOwner || !currentUser) return attendanceLogs
     return attendanceLogs.filter(
       (rec) =>
         rec.staff_id === currentUser.id ||
         rec.staff_name.toLowerCase() === currentUser.full_name.toLowerCase()
     )
-  }, [attendanceLogs, isManagerOrOwner, currentUser])
+  }, [attendanceLogs, isSharedOpsSession, isManagerOrOwner, currentUser])
 
   const filteredAttendanceLogs = useMemo(() => {
     const q = attendanceSearch.trim().toLowerCase()
@@ -1730,7 +1869,6 @@ export default function CafePosPage() {
     })
   }, [visibleAttendanceLogs, attendanceDateFilter, attendanceSearch])
 
-  // Rekap Absensi per Pekerja (Khusus Manager & Owner)
   const attendanceRecapSummary = useMemo(() => {
     const map: Record<
       string,
@@ -1840,13 +1978,12 @@ export default function CafePosPage() {
     downloadCsvFile(`neraca-bulanan-${toLocalDateKey(new Date())}.csv`, rows)
   }
 
-  // Navigasi Tab Berdasarkan Role
   const availableNavTabs = useMemo(() => {
     const baseTabs: { id: typeof activeTab; label: string }[] = [
       { id: 'pos', label: 'Kasir (POS)' },
       {
         id: 'attendance',
-        label: isManagerOrOwner ? `Absensi & Rekap (${activeDutyLogs.length} aktif)` : 'Absensi Saya',
+        label: isManagerOrOwner ? `Absensi & Rekap (${activeDutyLogs.length} aktif)` : 'Absensi Pekerja',
       },
       { id: 'members', label: `Member (${members.length})` },
     ]
@@ -1877,17 +2014,17 @@ export default function CafePosPage() {
       <form
         onSubmit={handleConfirmCloseShift}
         style={{ backgroundColor: activeCard }}
-        className="w-full max-w-sm border border-stone-700 rounded-2xl p-6 space-y-4 shadow-2xl"
+        className="w-full max-w-sm border border-[#3d3028] rounded-2xl p-6 space-y-4 shadow-2xl"
       >
         <div>
           <h3 className="font-bold text-lg">Tutup Shift ({activeShift.staff_name})</h3>
-          <p className="text-xs text-stone-400 mt-1">
-            Modal kas awal: <span className="text-stone-200 font-semibold">{formatRupiah(activeShift.opening_cash)}</span>
+          <p className="text-xs text-[#b8a694] mt-1">
+            Modal kas awal: <span className="text-[#f5ede3] font-semibold">{formatRupiah(activeShift.opening_cash)}</span>
           </p>
         </div>
 
         <div>
-          <label className="block text-xs text-stone-400 mb-1">
+          <label className="block text-xs text-[#b8a694] mb-1">
             Total Uang Kas Aktual di Laci (Rp)
           </label>
           <input
@@ -1897,7 +2034,7 @@ export default function CafePosPage() {
             value={closingCashInput}
             onChange={(e) => setClosingCashInput(formatThousandsInput(e.target.value))}
             placeholder="0"
-            className="w-full px-3 py-2.5 rounded-xl bg-black/40 border border-stone-700 text-right font-mono text-base font-bold focus:outline-none"
+            className="w-full px-3 py-2.5 rounded-xl bg-black/40 border border-[#4a3a30] text-right font-mono text-base font-bold focus:outline-none"
           />
         </div>
 
@@ -1905,7 +2042,7 @@ export default function CafePosPage() {
           <button
             type="button"
             onClick={() => setIsCloseShiftModalOpen(false)}
-            className="flex-1 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold cursor-pointer"
+            className="flex-1 py-2.5 rounded-xl bg-[#332720] hover:bg-[#42332a] text-xs font-semibold cursor-pointer"
           >
             Batal
           </button>
@@ -1926,9 +2063,9 @@ export default function CafePosPage() {
       <div
         className={`receipt-print-area w-full ${
           effectiveReceiptWidth === '80mm' ? 'max-w-md' : 'max-w-xs'
-        } bg-white text-zinc-950 font-mono rounded-2xl p-5 shadow-2xl border border-zinc-200 print:max-w-none print:rounded-none print:border-0 print:shadow-none print:p-2`}
+        } bg-[#fbf6f0] text-[#1c1511] font-mono rounded-2xl p-5 shadow-2xl border border-[#d9c8b4] print:max-w-none print:rounded-none print:border-0 print:shadow-none print:p-2`}
       >
-        <div className="text-center border-b border-dashed border-zinc-400 pb-3">
+        <div className="text-center border-b border-dashed border-[#8c7864] pb-3">
           {effectiveShowLogoOnReceipt && settings.logo_url && (
             <img
               src={settings.logo_url}
@@ -1938,41 +2075,41 @@ export default function CafePosPage() {
           )}
           <h2 className="font-bold text-sm tracking-wide uppercase">{settings.cafe_name}</h2>
           {effectiveReceiptAddress && (
-            <p className="text-[11px] text-zinc-600 mt-0.5 leading-snug">{effectiveReceiptAddress}</p>
+            <p className="text-[11px] text-[#5e4e40] mt-0.5 leading-snug">{effectiveReceiptAddress}</p>
           )}
-          <p className="text-[11px] text-zinc-500 mt-0.5">
+          <p className="text-[11px] text-[#736151] mt-0.5">
             {formatDateTime(receiptData.order.created_at)}
           </p>
         </div>
 
-        <div className="py-2.5 border-b border-dashed border-zinc-400 text-[11px] space-y-1">
+        <div className="py-2.5 border-b border-dashed border-[#8c7864] text-[11px] space-y-1">
           <div className="flex justify-between">
-            <span className="text-zinc-500">No. Order</span>
+            <span className="text-[#6e5d4e]">No. Order</span>
             <span className="font-semibold">{receiptData.order.order_number}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-zinc-500">Kasir</span>
+            <span className="text-[#6e5d4e]">Kasir</span>
             <span>{receiptData.order.cashier_name || '-'}</span>
           </div>
           {receiptData.order.customer_name && (
             <div className="flex justify-between">
-              <span className="text-zinc-500">Pelanggan</span>
+              <span className="text-[#6e5d4e]">Pelanggan</span>
               <span className="font-semibold">{receiptData.order.customer_name}</span>
             </div>
           )}
           <div className="flex justify-between">
-            <span className="text-zinc-500">Bayar</span>
+            <span className="text-[#6e5d4e]">Bayar</span>
             <span className="uppercase font-medium">{receiptData.order.payment_method}</span>
           </div>
           {receiptData.order.event_name && (
             <div className="flex justify-between">
-              <span className="text-zinc-500">Event</span>
+              <span className="text-[#6e5d4e]">Event</span>
               <span className="font-semibold">{receiptData.order.event_name}</span>
             </div>
           )}
         </div>
 
-        <div className="py-2.5 border-b border-dashed border-zinc-400 space-y-2 text-[11px]">
+        <div className="py-2.5 border-b border-dashed border-[#8c7864] space-y-2 text-[11px]">
           {receiptData.items.map((item, idx) => (
             <div key={item.id || idx} className="space-y-0.5">
               <div className="flex justify-between font-semibold gap-2">
@@ -1981,7 +2118,7 @@ export default function CafePosPage() {
                 </span>
                 <span className="shrink-0">{formatRupiah(item.line_total)}</span>
               </div>
-              <div className="flex justify-between text-[10px] text-zinc-500 gap-2">
+              <div className="flex justify-between text-[10px] text-[#6e5d4e] gap-2">
                 <span>@{formatRupiah(item.unit_price)}</span>
                 {item.notes && <span className="italic text-right">Catatan: {item.notes}</span>}
               </div>
@@ -1989,13 +2126,13 @@ export default function CafePosPage() {
           ))}
         </div>
 
-        <div className="py-2.5 border-b border-dashed border-zinc-400 text-[11px] space-y-1">
-          <div className="flex justify-between text-zinc-600">
+        <div className="py-2.5 border-b border-dashed border-[#8c7864] text-[11px] space-y-1">
+          <div className="flex justify-between text-[#5e4e40]">
             <span>Subtotal</span>
             <span>{formatRupiah(receiptData.order.subtotal ?? receiptData.order.total_amount)}</span>
           </div>
           {(receiptData.order.discount ?? 0) > 0 && (
-            <div className="flex justify-between text-zinc-600">
+            <div className="flex justify-between text-[#5e4e40]">
               <span>Diskon</span>
               <span>-{formatRupiah(receiptData.order.discount ?? 0)}</span>
             </div>
@@ -2006,7 +2143,7 @@ export default function CafePosPage() {
           </div>
           {receiptData.order.payment_method === 'cash' && (
             <>
-              <div className="flex justify-between text-zinc-600">
+              <div className="flex justify-between text-[#5e4e40]">
                 <span>Tunai</span>
                 <span>{formatRupiah(receiptData.order.amount_paid ?? receiptData.order.total_amount)}</span>
               </div>
@@ -2017,7 +2154,7 @@ export default function CafePosPage() {
             </>
           )}
           {typeof receiptData.memberVisitCount === 'number' && (
-            <div className="pt-1 text-[10px] text-emerald-700 font-semibold">
+            <div className="pt-1 text-[10px] text-emerald-800 font-semibold">
               Progres Member: {receiptData.memberVisitCount}x transaksi
               {receiptData.rewardUnlocked
                 ? ` — Target ${memberPromo.targetCount}x tercapai (Diskon Member Aktif!)`
@@ -2026,7 +2163,7 @@ export default function CafePosPage() {
           )}
         </div>
 
-        <p className="text-center text-[11px] text-zinc-600 pt-3 leading-snug whitespace-pre-line">
+        <p className="text-center text-[11px] text-[#5e4e40] pt-3 leading-snug whitespace-pre-line">
           {effectiveReceiptFooter}
         </p>
 
@@ -2035,21 +2172,21 @@ export default function CafePosPage() {
             href={buildWhatsappReceiptUrl(receiptData)}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold text-center cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold text-center cursor-pointer"
           >
             Kirim WA
           </a>
           <button
             type="button"
             onClick={handlePrintReceipt}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
+            className="flex-1 py-2.5 px-3 rounded-xl bg-[#241c17] hover:bg-[#382b23] text-[#f5ede3] text-xs font-bold cursor-pointer"
           >
             Cetak ({effectiveReceiptWidth})
           </button>
           <button
             type="button"
             onClick={() => setReceiptData(null)}
-            className="px-3.5 py-2.5 rounded-xl bg-zinc-200 hover:bg-zinc-300 text-zinc-900 text-xs font-semibold cursor-pointer"
+            className="px-3.5 py-2.5 rounded-xl bg-[#e6d5c1] hover:bg-[#d8c2a8] text-[#1c1511] text-xs font-semibold cursor-pointer"
           >
             Tutup
           </button>
@@ -2081,11 +2218,11 @@ export default function CafePosPage() {
     return (
       <main
         style={{ backgroundColor: settings.bg_color }}
-        className="min-h-screen text-stone-100 flex items-center justify-center p-6"
+        className="min-h-screen text-[#f5ede3] flex items-center justify-center p-6"
       >
         <div
           style={{ backgroundColor: settings.card_color }}
-          className="w-full max-w-md border border-stone-800 rounded-2xl p-8 shadow-xl"
+          className="w-full max-w-md border border-[#3d3028] rounded-2xl p-8 shadow-xl"
         >
           {settings.logo_url && (
             <img
@@ -2100,12 +2237,25 @@ export default function CafePosPage() {
           >
             {settings.cafe_name}
           </p>
-          <h1 className="text-2xl font-bold mt-1">Masuk dengan PIN Staf</h1>
-          <p className="text-sm text-stone-400 mt-1">
-            Masukkan PIN sesuai peran (Cashier, Manager, atau Owner).
+          <h1 className="text-2xl font-bold mt-1">Masuk Operasional / PIN Staf</h1>
+          <p className="text-sm text-[#b8a694] mt-1">
+            Gunakan akun operasional harian bersama atau masuk dengan PIN Manager/Owner.
           </p>
 
-          <form onSubmit={handlePinLogin} className="mt-6 space-y-4">
+          <button
+            type="button"
+            onClick={enterSharedOperationalAccount}
+            style={{
+              backgroundColor: settings.accent_color,
+              color: isLightHex(settings.accent_color) ? '#16110e' : '#f5ede3',
+            }}
+            className="mt-5 w-full py-3 rounded-xl font-bold text-sm transition hover:opacity-90 cursor-pointer"
+          >
+            Masuk Akun Operasional (Default)
+          </button>
+
+          <form onSubmit={handlePinLogin} className="mt-5 pt-5 border-t border-[#3d3028] space-y-3">
+            <label className="block text-xs text-[#b8a694]">Atau Masuk Pakai PIN</label>
             <input
               type="password"
               inputMode="numeric"
@@ -2113,26 +2263,22 @@ export default function CafePosPage() {
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
               placeholder="Masukkan PIN"
-              className="w-full px-4 py-3 rounded-xl bg-black/40 border border-stone-700 text-center text-xl tracking-[0.4em] focus:outline-none"
+              className="w-full px-4 py-2.5 rounded-xl bg-black/40 border border-[#4a3a30] text-center text-lg tracking-[0.35em] focus:outline-none"
             />
-            {authError && <p className="text-sm text-red-400">{authError}</p>}
+            {authError && <p className="text-sm text-rose-400">{authError}</p>}
             <button
               type="submit"
-              style={{
-                backgroundColor: settings.accent_color,
-                color: isLightHex(settings.accent_color) ? '#09090b' : '#ffffff',
-              }}
-              className="w-full py-3 rounded-xl font-semibold transition hover:opacity-90 cursor-pointer"
+              className="w-full py-2.5 rounded-xl font-semibold text-sm bg-[#332720] hover:bg-[#42332a] text-[#f5ede3] border border-[#4a3a30] transition cursor-pointer"
             >
-              Masuk Sistem
+              Masuk dengan PIN
             </button>
           </form>
 
-          <div className="mt-6 pt-4 border-t border-stone-800 text-xs text-stone-400 space-y-1">
+          <div className="mt-5 pt-4 border-t border-[#3d3028] text-xs text-[#b8a694] space-y-1">
             <p>PIN Awal Uji Coba:</p>
-            <p>• Owner: <span className="text-stone-200 font-mono">1111</span></p>
-            <p>• Manajer Shift: <span className="text-stone-200 font-mono">2222</span></p>
-            <p>• Kasir 1: <span className="text-stone-200 font-mono">1234</span></p>
+            <p>• Operasional Harian (Default): <span className="text-[#f5ede3] font-mono">0000</span></p>
+            <p>• Owner: <span className="text-[#f5ede3] font-mono">1111</span></p>
+            <p>• Manajer Shift: <span className="text-[#f5ede3] font-mono">2222</span></p>
           </div>
         </div>
       </main>
@@ -2166,7 +2312,7 @@ export default function CafePosPage() {
   return (
     <div
       style={{ backgroundColor: activeBg }}
-      className="min-h-screen text-stone-100 flex flex-col transition-colors print:bg-white"
+      className="min-h-screen text-[#f5ede3] flex flex-col transition-colors print:bg-white"
     >
       {receiptModalNode}
       {closeShiftModalNode}
@@ -2174,14 +2320,14 @@ export default function CafePosPage() {
       {/* Top Bar */}
       <header
         style={{ backgroundColor: activeCard }}
-        className="border-b border-stone-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4 print:hidden"
+        className="border-b border-[#3d3028] px-6 py-4 flex flex-wrap items-center justify-between gap-4 print:hidden"
       >
         <div className="flex items-center gap-3">
           {activeLogo && (
             <img
               src={activeLogo}
               alt={activeCafeName}
-              className="h-10 w-10 object-contain rounded-lg bg-black/30 p-1 border border-stone-800"
+              className="h-10 w-10 object-contain rounded-lg bg-black/30 p-1 border border-[#3d3028]"
             />
           )}
           <div>
@@ -2189,7 +2335,7 @@ export default function CafePosPage() {
               style={{ color: activeAccent }}
               className="text-xs uppercase tracking-wider font-semibold"
             >
-              {activeCafeName} • {currentUser.role.toUpperCase()} ({currentUser.full_name})
+              {activeCafeName} • {isSharedOpsSession ? 'OPERASIONAL HARIAN' : currentUser.role.toUpperCase()} ({currentUser.full_name})
             </span>
             <h1 className="text-lg font-bold">POS Kasir & Operasional</h1>
           </div>
@@ -2215,7 +2361,7 @@ export default function CafePosPage() {
                     ? 'font-semibold'
                     : isEventHighlight
                     ? 'bg-black/40 border'
-                    : 'bg-black/30 text-stone-300 hover:bg-black/50 border border-stone-800'
+                    : 'bg-black/30 text-[#d8c7b6] hover:bg-black/50 border border-[#3d3028]'
                 }`}
               >
                 {tab.label}
@@ -2233,13 +2379,16 @@ export default function CafePosPage() {
               Shift Aktif ({activeShift.staff_name}) • Tutup
             </button>
           ) : (
-            <span className="px-3 py-2 rounded-lg text-xs font-semibold bg-black/40 text-stone-300 border border-stone-700">
+            <span className="px-3 py-2 rounded-lg text-xs font-semibold bg-black/40 text-[#c9b8a6] border border-[#4a3a30]">
               Belum Shift
             </span>
           )}
           <button
-            onClick={() => setCurrentUser(null)}
-            className="px-3 py-2 rounded-lg text-xs bg-black/40 hover:bg-black/60 text-stone-300 border border-stone-800 cursor-pointer"
+            onClick={() => {
+              setCurrentUser(null)
+              setIsSharedOpsSession(false)
+            }}
+            className="px-3 py-2 rounded-lg text-xs bg-black/40 hover:bg-black/60 text-[#d8c7b6] border border-[#3d3028] cursor-pointer"
           >
             Keluar
           </button>
@@ -2260,7 +2409,7 @@ export default function CafePosPage() {
               Event Berjalan
             </span>
             <span className="font-semibold">{activeEvent.name}</span>
-            <span className="text-stone-400">
+            <span className="text-[#b8a694]">
               — Diskon otomatis <strong style={{ color: activeAccent }}>{activeEvent.discount_percent}%</strong> berlaku untuk semua transaksi
             </span>
           </div>
@@ -2268,7 +2417,7 @@ export default function CafePosPage() {
             <button
               type="button"
               onClick={() => handleSelectActiveEvent(null)}
-              className="text-xs underline text-stone-300 hover:text-white cursor-pointer"
+              className="text-xs underline text-[#d8c7b6] hover:text-white cursor-pointer"
             >
               Matikan Event
             </button>
@@ -2277,7 +2426,7 @@ export default function CafePosPage() {
       )}
 
       {statusMessage && (
-        <div className="bg-white/5 border-b border-stone-800 px-6 py-2 text-xs sm:text-sm text-stone-200 flex justify-between items-center gap-3 print:hidden">
+        <div className="bg-white/5 border-b border-[#3d3028] px-6 py-2 text-xs sm:text-sm text-[#f5ede3] flex justify-between items-center gap-3 print:hidden">
           <span>{statusMessage}</span>
           <div className="flex items-center gap-3">
             {receiptData && (
@@ -2300,30 +2449,30 @@ export default function CafePosPage() {
       {!activeShift && activeTab === 'pos' && (
         <div
           style={{ backgroundColor: activeCard }}
-          className="mx-6 mt-6 border border-stone-800 rounded-2xl p-5 print:hidden"
+          className="mx-6 mt-6 border border-[#3d3028] rounded-2xl p-5 print:hidden"
         >
           <h2 style={{ color: activeAccent }} className="font-semibold">
             Buka Shift & Modal Kas Awal
           </h2>
           <form onSubmit={handleOpenShift} className="mt-3 flex flex-wrap gap-3 items-end">
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Nama Shift</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Nama Shift</label>
               <input
                 type="text"
                 value={shiftLabelInput}
                 onChange={(e) => setShiftLabelInput(e.target.value)}
-                className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Modal Kas Awal (Rp)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Modal Kas Awal (Rp)</label>
               <input
                 type="text"
                 inputMode="numeric"
                 value={openingCashInput}
                 onChange={(e) => setOpeningCashInput(formatThousandsInput(e.target.value))}
                 placeholder="100.000"
-                className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
+                className="px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm font-mono text-right"
               />
             </div>
             <button
@@ -2337,7 +2486,7 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 1: KASIR (POS) + STICKY PAYMENT PANEL */}
+      {/* TAB 1: KASIR (POS) */}
       {activeTab === 'pos' && (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 p-6 items-start print:hidden">
           <div className="lg:col-span-2 space-y-5">
@@ -2355,7 +2504,7 @@ export default function CafePosPage() {
                     className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer ${
                       selectedCategory === cat
                         ? 'font-semibold'
-                        : 'text-stone-300 border border-stone-800 hover:border-stone-700'
+                        : 'text-[#d8c7b6] border border-[#3d3028] hover:border-[#59463b]'
                     }`}
                   >
                     {cat}
@@ -2369,14 +2518,14 @@ export default function CafePosPage() {
                   value={posMenuSearch}
                   onChange={(e) => setPosMenuSearch(e.target.value)}
                   placeholder="Cari nama menu atau varian..."
-                  className="w-full pl-3.5 pr-8 py-2 rounded-xl bg-black/40 border border-stone-700 text-xs text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-stone-500"
+                  className="w-full pl-3.5 pr-8 py-2 rounded-xl bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3] placeholder:text-[#8c7864] focus:outline-none"
                 />
                 {posMenuSearch && (
                   <button
                     type="button"
                     onClick={() => setPosMenuSearch('')}
                     aria-label="Hapus pencarian menu"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-100 text-sm font-bold cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#b8a694] hover:text-white text-sm font-bold cursor-pointer"
                   >
                     ×
                   </button>
@@ -2387,10 +2536,10 @@ export default function CafePosPage() {
             {filteredProducts.length === 0 ? (
               <div
                 style={{ backgroundColor: activeCard }}
-                className="border border-stone-800 rounded-2xl p-8 text-center space-y-2"
+                className="border border-[#3d3028] rounded-2xl p-8 text-center space-y-2"
               >
-                <p className="text-sm text-stone-400">
-                  Menu <span className="text-stone-200 font-semibold">&quot;{posMenuSearch}&quot;</span> tidak ditemukan
+                <p className="text-sm text-[#b8a694]">
+                  Menu <span className="text-[#f5ede3] font-semibold">&quot;{posMenuSearch}&quot;</span> tidak ditemukan
                   {selectedCategory !== 'All' ? ` di kategori ${selectedCategory}` : ''}.
                 </p>
                 {(posMenuSearch || selectedCategory !== 'All') && (
@@ -2400,7 +2549,7 @@ export default function CafePosPage() {
                       setPosMenuSearch('')
                       setSelectedCategory('All')
                     }}
-                    className="text-xs underline text-stone-300 hover:text-white cursor-pointer"
+                    className="text-xs underline text-[#d8c7b6] hover:text-white cursor-pointer"
                   >
                     Tampilkan semua menu
                   </button>
@@ -2415,10 +2564,10 @@ export default function CafePosPage() {
                       key={product.id}
                       onClick={() => addToCart(product)}
                       style={{ backgroundColor: activeCard }}
-                      className="text-left hover:opacity-90 border border-stone-800 rounded-2xl p-4 transition flex flex-col justify-between cursor-pointer"
+                      className="text-left hover:opacity-90 border border-[#3d3028] rounded-2xl p-4 transition flex flex-col justify-between cursor-pointer"
                     >
                       <div>
-                        <span className="text-[11px] uppercase tracking-wider text-stone-400">
+                        <span className="text-[11px] uppercase tracking-wider text-[#b8a694]">
                           {product.category}
                         </span>
                         <h3 className="font-semibold text-base mt-1">{product.name}</h3>
@@ -2426,7 +2575,7 @@ export default function CafePosPage() {
                           {variantList.map((v) => (
                             <span
                               key={v}
-                              className="text-[11px] px-2 py-0.5 rounded bg-black/40 text-stone-300 border border-stone-800"
+                              className="text-[11px] px-2 py-0.5 rounded bg-black/40 text-[#d8c7b6] border border-[#3d3028]"
                             >
                               {v}
                             </span>
@@ -2445,7 +2594,7 @@ export default function CafePosPage() {
             {/* Daftar Open Bill Aktif */}
             <div
               style={{ backgroundColor: activeCard }}
-              className="border border-stone-800 rounded-2xl p-4 space-y-3"
+              className="border border-[#3d3028] rounded-2xl p-4 space-y-3"
             >
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-sm">Open Bill Tersimpan ({openBills.length})</h3>
@@ -2456,7 +2605,7 @@ export default function CafePosPage() {
                 )}
               </div>
               {openBills.length === 0 ? (
-                <p className="text-xs text-stone-500">
+                <p className="text-xs text-[#9c8977]">
                   Belum ada open bill. Klik &quot;Simpan Open Bill&quot; di panel kanan jika pelanggan pesan dulu lalu bayar belakangan.
                 </p>
               ) : (
@@ -2467,11 +2616,11 @@ export default function CafePosPage() {
                     return (
                       <div
                         key={bill.id}
-                        className="bg-black/40 border border-stone-800 rounded-xl p-3 flex items-center justify-between gap-2"
+                        className="bg-black/40 border border-[#3d3028] rounded-xl p-3 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-bold truncate">{bill.bill_label}</p>
-                          <p className="text-[11px] text-stone-400 truncate">
+                          <p className="text-[11px] text-[#b8a694] truncate">
                             {bill.items.reduce((s, i) => s + i.qty, 0)} item • Keluar: {servedCount}/{bill.items.length} • {formatRupiah(billTotal)}
                           </p>
                         </div>
@@ -2479,7 +2628,7 @@ export default function CafePosPage() {
                           <button
                             type="button"
                             onClick={() => handleLoadOpenBill(bill)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-stone-800 hover:bg-stone-700 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#332720] hover:bg-[#42332a] cursor-pointer"
                           >
                             Buka
                           </button>
@@ -2499,13 +2648,13 @@ export default function CafePosPage() {
             </div>
           </div>
 
-          {/* Panel Pesanan & Pembayaran Sticky di Layar */}
+          {/* Panel Pesanan & Pembayaran */}
           <div
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 flex flex-col justify-between lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]"
+            className="border border-[#3d3028] rounded-2xl p-5 flex flex-col justify-between lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]"
           >
             <div className="flex flex-col min-h-0 flex-1">
-              <h2 className="font-bold text-lg border-b border-stone-800 pb-3 shrink-0">
+              <h2 className="font-bold text-lg border-b border-[#3d3028] pb-3 shrink-0">
                 Pesanan Aktif ({cart.reduce((s, i) => s + i.qty, 0)} item)
               </h2>
 
@@ -2515,14 +2664,14 @@ export default function CafePosPage() {
                   value={customerPhoneInput}
                   onChange={(e) => handleCustomerPhoneChange(e.target.value)}
                   placeholder="No. WA / Member (opsional)"
-                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#3d3028] text-xs"
                 />
                 <input
                   type="text"
                   value={customerNameInput}
                   onChange={(e) => setCustomerNameInput(e.target.value)}
                   placeholder="Nama (opsional)"
-                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#3d3028] text-xs"
                 />
               </div>
               <input
@@ -2530,12 +2679,12 @@ export default function CafePosPage() {
                 value={billLabelInput}
                 onChange={(e) => setBillLabelInput(e.target.value)}
                 placeholder="Label Open Bill (opsional, misal: Meja 2 / Faris)"
-                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs shrink-0"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#3d3028] text-xs shrink-0"
               />
 
               <div className="mt-3 space-y-2.5 overflow-y-auto pr-1 flex-1 min-h-[140px] max-h-72 lg:max-h-none">
                 {cart.length === 0 ? (
-                  <p className="text-sm text-stone-500 py-8 text-center">
+                  <p className="text-sm text-[#9c8977] py-8 text-center">
                     Klik menu di sebelah kiri untuk menambah pesanan.
                   </p>
                 ) : (
@@ -2544,12 +2693,12 @@ export default function CafePosPage() {
                     return (
                       <div
                         key={item.lineId}
-                        className="bg-black/40 p-3 rounded-xl border border-stone-800 space-y-2"
+                        className="bg-black/40 p-3 rounded-xl border border-[#3d3028] space-y-2"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <p className="text-sm font-medium">{item.product.name}</p>
-                            <p className="text-xs text-stone-400">
+                            <p className="text-xs text-[#b8a694]">
                               Subtotal item:{' '}
                               <span style={{ color: activeAccent }} className="font-semibold">
                                 {formatRupiah(item.unitPrice * item.qty)}
@@ -2559,14 +2708,14 @@ export default function CafePosPage() {
                           <div className="flex items-center gap-2">
                             <button
                               onClick={() => updateQty(item.lineId, -1)}
-                              className="w-7 h-7 rounded-lg bg-stone-800 hover:bg-stone-700 font-bold cursor-pointer"
+                              className="w-7 h-7 rounded-lg bg-[#332720] hover:bg-[#42332a] font-bold cursor-pointer"
                             >
                               -
                             </button>
                             <span className="text-sm font-semibold w-5 text-center">{item.qty}</span>
                             <button
                               onClick={() => updateQty(item.lineId, 1)}
-                              className="w-7 h-7 rounded-lg bg-stone-800 hover:bg-stone-700 font-bold cursor-pointer"
+                              className="w-7 h-7 rounded-lg bg-[#332720] hover:bg-[#42332a] font-bold cursor-pointer"
                             >
                               +
                             </button>
@@ -2588,7 +2737,7 @@ export default function CafePosPage() {
                                 className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
                                   item.selectedVariant === v
                                     ? 'font-semibold'
-                                    : 'bg-black/40 text-stone-400 border border-stone-800 hover:border-stone-700'
+                                    : 'bg-black/40 text-[#b8a694] border border-[#3d3028] hover:border-[#59463b]'
                                 }`}
                               >
                                 {v}
@@ -2610,14 +2759,14 @@ export default function CafePosPage() {
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <label className="text-xs text-stone-400">Harga Item (Rp)</label>
+                          <label className="text-xs text-[#b8a694]">Harga Item (Rp)</label>
                           <input
                             type="text"
                             inputMode="numeric"
                             value={formatThousandsInput(item.unitPrice)}
                             onChange={(e) => updateCartUnitPrice(item.lineId, e.target.value)}
                             style={{ color: activeAccent }}
-                            className="w-32 px-2.5 py-1 rounded-lg bg-black/50 border border-stone-700 text-xs font-mono font-semibold text-right focus:outline-none"
+                            className="w-32 px-2.5 py-1 rounded-lg bg-black/50 border border-[#4a3a30] text-xs font-mono font-semibold text-right focus:outline-none"
                           />
                         </div>
 
@@ -2626,7 +2775,7 @@ export default function CafePosPage() {
                           value={item.note}
                           onChange={(e) => updateCartNote(item.lineId, e.target.value)}
                           placeholder="Catatan (opsional, misal: less sugar / V60)"
-                          className="w-full px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 focus:outline-none"
+                          className="w-full px-2.5 py-1 rounded-lg bg-black/50 border border-[#3d3028] text-xs text-[#f5ede3] focus:outline-none"
                         />
                       </div>
                     )
@@ -2635,15 +2784,15 @@ export default function CafePosPage() {
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-stone-800 space-y-2.5 text-sm shrink-0">
-              <div className="flex justify-between text-stone-400">
+            <div className="mt-4 pt-3 border-t border-[#3d3028] space-y-2.5 text-sm shrink-0">
+              <div className="flex justify-between text-[#b8a694]">
                 <span>Subtotal</span>
                 <span>{formatRupiah(subtotal)}</span>
               </div>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
-                  <label className="text-stone-400">
+                  <label className="text-[#b8a694]">
                     Diskon (%) {activeEvent ? `• ${activeEvent.name}` : ''}
                   </label>
                   <div className="relative w-28">
@@ -2654,9 +2803,9 @@ export default function CafePosPage() {
                       step="1"
                       value={discountPercentInput}
                       onChange={(e) => handleDiscountPercentChange(e.target.value)}
-                      className="w-full pl-2.5 pr-7 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-right"
+                      className="w-full pl-2.5 pr-7 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-right"
                     />
-                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 text-xs font-semibold">
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#b8a694] text-xs font-semibold">
                       %
                     </span>
                   </div>
@@ -2677,7 +2826,7 @@ export default function CafePosPage() {
                         className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
                           discountPercent === pct
                             ? 'font-semibold'
-                            : 'bg-black/40 text-stone-400 border border-stone-800 hover:border-stone-700'
+                            : 'bg-black/40 text-[#b8a694] border border-[#3d3028] hover:border-[#59463b]'
                         }`}
                       >
                         {pct}%
@@ -2708,8 +2857,8 @@ export default function CafePosPage() {
                     onClick={() => setPaymentMethod(method)}
                     className={`py-2 rounded-lg text-xs font-semibold uppercase cursor-pointer ${
                       paymentMethod === method
-                        ? 'bg-stone-100 text-stone-950'
-                        : 'bg-black/40 text-stone-400 border border-stone-800'
+                        ? 'bg-[#f5ede3] text-[#16110e]'
+                        : 'bg-black/40 text-[#b8a694] border border-[#3d3028]'
                     }`}
                   >
                     {method}
@@ -2720,14 +2869,14 @@ export default function CafePosPage() {
               {paymentMethod === 'cash' && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-3">
-                    <label className="text-stone-400">Uang Tunai (Rp)</label>
+                    <label className="text-[#b8a694]">Uang Tunai (Rp)</label>
                     <input
                       type="text"
                       inputMode="numeric"
                       value={amountPaidInput}
                       onChange={(e) => setAmountPaidInput(formatThousandsInput(e.target.value))}
                       placeholder="0"
-                      className="w-36 px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-right font-mono font-semibold"
+                      className="w-36 px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-right font-mono font-semibold"
                     />
                   </div>
                   <div className="flex justify-between text-xs text-emerald-400">
@@ -2742,7 +2891,7 @@ export default function CafePosPage() {
                   type="button"
                   disabled={cart.length === 0}
                   onClick={handleSaveOpenBill}
-                  className="py-3 rounded-xl bg-black/50 hover:bg-black/70 border border-stone-700 disabled:opacity-40 font-bold text-xs transition cursor-pointer"
+                  className="py-3 rounded-xl bg-black/50 hover:bg-black/70 border border-[#4a3a30] disabled:opacity-40 font-bold text-xs transition cursor-pointer"
                 >
                   Simpan Open Bill
                 </button>
@@ -2760,76 +2909,90 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB ABSENSI PEKERJA + REKAP ABSENSI (MANAGER & OWNER) */}
+      {/* TAB ABSENSI PEKERJA + REKAP ABSENSI */}
       {activeTab === 'attendance' && (
         <div className="p-6 space-y-6 print:hidden">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div
               style={{ backgroundColor: activeCard }}
-              className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+              className="border border-[#3d3028] rounded-2xl p-5 space-y-4 h-fit"
             >
               <div>
                 <h2 className="font-bold text-lg">Absen Masuk & Pulang</h2>
-                <p className="text-xs text-stone-400 mt-1">
-                  {isManagerOrOwner
+                <p className="text-xs text-[#b8a694] mt-1">
+                  {isSharedOpsSession
+                    ? 'Akun operasional bersama aktif: pilih nama pekerja Anda sendiri agar absen tercatat terpisah.'
+                    : isManagerOrOwner
                     ? 'Catat jam masuk/pulang untuk diri sendiri maupun staf lain.'
                     : `Akun aktif: ${currentUser.full_name} (${currentUser.role.toUpperCase()}).`}
                 </p>
               </div>
 
-              {isManagerOrOwner && (
+              {(isSharedOpsSession || isManagerOrOwner) && (
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1">Pilih Pekerja / Staf</label>
-                  <select
-                    value={targetAttendanceStaff?.id || ''}
-                    onChange={(e) => setAttendanceStaffId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm text-stone-100"
-                  >
-                    {staffList.length > 0 ? (
-                      staffList.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.full_name} ({st.role.toUpperCase()})
-                        </option>
-                      ))
-                    ) : (
-                      <option value={currentUser.id}>
-                        {currentUser.full_name} ({currentUser.role.toUpperCase()})
-                      </option>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-[#b8a694]">
+                      {isSharedOpsSession ? 'Pilih Nama Pekerja Anda' : 'Pilih Pekerja / Staf'}
+                    </label>
+                    {attendanceStaffId && (
+                      <button
+                        type="button"
+                        onClick={() => setAttendanceStaffId('')}
+                        className="text-[11px] underline text-[#d8c7b6] hover:text-white cursor-pointer"
+                      >
+                        Ganti Pekerja
+                      </button>
                     )}
+                  </div>
+                  <select
+                    value={attendanceStaffId}
+                    onChange={(e) => setAttendanceStaffId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm text-[#f5ede3]"
+                  >
+                    <option value="">-- Pilih Nama Pekerja --</option>
+                    {(isSharedOpsSession ? selectableWorkers : staffList).map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.full_name} ({st.role.toUpperCase()})
+                      </option>
+                    ))}
                   </select>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Catatan Shift / Keterangan (Opsional)</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Catatan Shift / Keterangan (Opsional)</label>
                 <input
                   type="text"
                   value={attendanceNoteInput}
                   onChange={(e) => setAttendanceNoteInput(e.target.value)}
                   placeholder="Misal: Shift Pagi / Opening / Backup"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
 
-              {openAttendanceForSelectedStaff ? (
+              {!targetAttendanceStaff ? (
+                <div className="bg-amber-950/35 border border-amber-800/70 rounded-xl p-3 text-xs text-amber-200">
+                  Pilih nama pekerja terlebih dahulu untuk melihat status absen dan menekan tombol masuk/pulang.
+                </div>
+              ) : openAttendanceForSelectedStaff ? (
                 <div className="bg-emerald-950/40 border border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
                   <p className="text-emerald-300 font-semibold">
-                    Sedang Bertugas sejak {formatTimeOnly(openAttendanceForSelectedStaff.clock_in)}
+                    {targetAttendanceStaff.full_name} sedang bertugas sejak {formatTimeOnly(openAttendanceForSelectedStaff.clock_in)}
                   </p>
-                  <p className="text-stone-400">
+                  <p className="text-[#b8a694]">
                     Durasi berjalan: {formatWorkDuration(openAttendanceForSelectedStaff.clock_in, null)}
                   </p>
                 </div>
               ) : (
-                <div className="bg-black/40 border border-stone-800 rounded-xl p-3 text-xs text-stone-400">
-                  Status saat ini: <span className="text-stone-200 font-semibold">Belum Absen Masuk</span>
+                <div className="bg-black/40 border border-[#3d3028] rounded-xl p-3 text-xs text-[#b8a694]">
+                  {targetAttendanceStaff.full_name}: <span className="text-[#f5ede3] font-semibold">Belum Absen Masuk</span>
                 </div>
               )}
 
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
-                  disabled={Boolean(openAttendanceForSelectedStaff)}
+                  disabled={!targetAttendanceStaff || Boolean(openAttendanceForSelectedStaff)}
                   onClick={handleAttendanceClockIn}
                   style={{ backgroundColor: activeAccent, color: accentTextColor }}
                   className="py-2.5 px-3 rounded-xl font-bold text-xs disabled:opacity-40 cursor-pointer"
@@ -2838,7 +3001,7 @@ export default function CafePosPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={!openAttendanceForSelectedStaff}
+                  disabled={!targetAttendanceStaff || !openAttendanceForSelectedStaff}
                   onClick={() => handleAttendanceClockOut(openAttendanceForSelectedStaff)}
                   className="py-2.5 px-3 rounded-xl font-bold text-xs bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/80 disabled:opacity-40 cursor-pointer"
                 >
@@ -2849,20 +3012,16 @@ export default function CafePosPage() {
 
             <div
               style={{ backgroundColor: activeCard }}
-              className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
+              className="lg:col-span-2 border border-[#3d3028] rounded-2xl p-5 space-y-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-bold text-lg">
-                    {isManagerOrOwner
-                      ? `Log Absensi Semua Pekerja (${filteredAttendanceLogs.length})`
-                      : `Riwayat Absensi Saya (${filteredAttendanceLogs.length})`}
+                    Log Absensi Pekerja ({filteredAttendanceLogs.length})
                   </h2>
-                  {isManagerOrOwner && (
-                    <p className="text-xs text-stone-400">
-                      Sedang bertugas: <span className="text-emerald-400 font-semibold">{activeDutyLogs.length} orang</span>
-                    </p>
-                  )}
+                  <p className="text-xs text-[#b8a694]">
+                    Sedang bertugas: <span className="text-emerald-400 font-semibold">{activeDutyLogs.length} orang</span>
+                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2870,7 +3029,7 @@ export default function CafePosPage() {
                     type="date"
                     value={attendanceDateFilter}
                     onChange={(e) => setAttendanceDateFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3]"
                   />
                   {todayKey && (
                     <button
@@ -2880,28 +3039,26 @@ export default function CafePosPage() {
                       }
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
                         attendanceDateFilter === todayKey
-                          ? 'bg-stone-100 text-stone-950 border-stone-100'
-                          : 'bg-black/40 text-stone-300 border-stone-700'
+                          ? 'bg-[#f5ede3] text-[#16110e] border-[#f5ede3]'
+                          : 'bg-black/40 text-[#d8c7b6] border-[#4a3a30]'
                       }`}
                     >
                       Hari Ini
                     </button>
                   )}
-                  {isManagerOrOwner && (
-                    <input
-                      type="text"
-                      value={attendanceSearch}
-                      onChange={(e) => setAttendanceSearch(e.target.value)}
-                      placeholder="Cari nama pekerja..."
-                      className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-44"
-                    />
-                  )}
+                  <input
+                    type="text"
+                    value={attendanceSearch}
+                    onChange={(e) => setAttendanceSearch(e.target.value)}
+                    placeholder="Cari nama pekerja..."
+                    className="px-3 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs w-44"
+                  />
                 </div>
               </div>
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                     <tr>
                       <th className="py-2">Pekerja</th>
                       <th className="py-2">Tanggal</th>
@@ -2911,10 +3068,10 @@ export default function CafePosPage() {
                       <th className="py-2 text-right">Aksi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-800/70 text-xs">
+                  <tbody className="divide-y divide-[#3d3028]/70 text-xs">
                     {filteredAttendanceLogs.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-6 text-center text-stone-500">
+                        <td colSpan={6} className="py-6 text-center text-[#9c8977]">
                           Belum ada catatan absensi pada filter yang dipilih.
                         </td>
                       </tr>
@@ -2924,30 +3081,30 @@ export default function CafePosPage() {
                         return (
                           <tr key={rec.id}>
                             <td className="py-2.5">
-                              <p className="font-semibold text-stone-100">{rec.staff_name}</p>
-                              <p className="text-[11px] text-stone-400 uppercase">
+                              <p className="font-semibold text-[#f5ede3]">{rec.staff_name}</p>
+                              <p className="text-[11px] text-[#b8a694] uppercase">
                                 {rec.role}
                                 {rec.note ? ` • ${rec.note}` : ''}
                               </p>
                             </td>
-                            <td className="py-2.5 text-stone-300">{rec.date_key}</td>
+                            <td className="py-2.5 text-[#d8c7b6]">{rec.date_key}</td>
                             <td className="py-2.5 font-mono text-emerald-300">
                               {formatTimeOnly(rec.clock_in)}
                             </td>
                             <td className="py-2.5 font-mono">
                               {rec.clock_out ? (
-                                <span className="text-stone-300">{formatTimeOnly(rec.clock_out)}</span>
+                                <span className="text-[#d8c7b6]">{formatTimeOnly(rec.clock_out)}</span>
                               ) : (
                                 <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-semibold">
                                   Bertugas
                                 </span>
                               )}
                             </td>
-                            <td className="py-2.5 text-stone-200 font-medium">
+                            <td className="py-2.5 text-[#f5ede3] font-medium">
                               {formatWorkDuration(rec.clock_in, rec.clock_out)}
                             </td>
                             <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                              {isOnDuty && (isManagerOrOwner || rec.staff_id === currentUser.id) && (
+                              {isOnDuty && (
                                 <button
                                   type="button"
                                   onClick={() => handleAttendanceClockOut(rec)}
@@ -2960,7 +3117,7 @@ export default function CafePosPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteAttendance(rec)}
-                                  className="px-2 py-1 rounded-lg text-stone-400 hover:text-rose-400 cursor-pointer"
+                                  className="px-2 py-1 rounded-lg text-[#9c8977] hover:text-rose-400 cursor-pointer"
                                 >
                                   Hapus
                                 </button>
@@ -2980,13 +3137,13 @@ export default function CafePosPage() {
           {isManagerOrOwner && (
             <div
               style={{ backgroundColor: activeCard }}
-              className="border border-stone-800 rounded-2xl p-5 space-y-4"
+              className="border border-[#3d3028] rounded-2xl p-5 space-y-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-bold text-lg">Rekap Absensi & Total Jam Kerja Pekerja</h2>
-                  <p className="text-xs text-stone-400">
-                    Akumulasi hari hadir, jumlah shift, dan total durasi kerja per pekerja untuk kebutuhan evaluasi & penggajian.
+                  <p className="text-xs text-[#b8a694]">
+                    Akumulasi hari hadir, jumlah shift, dan total durasi kerja per pekerja.
                   </p>
                 </div>
 
@@ -2996,15 +3153,15 @@ export default function CafePosPage() {
                     value={recapStartDate}
                     onChange={(e) => setRecapStartDate(e.target.value)}
                     title="Dari Tanggal"
-                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3]"
                   />
-                  <span className="text-xs text-stone-500">s/d</span>
+                  <span className="text-xs text-[#9c8977]">s/d</span>
                   <input
                     type="date"
                     value={recapEndDate}
                     onChange={(e) => setRecapEndDate(e.target.value)}
                     title="Sampai Tanggal"
-                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3]"
                   />
                   {(recapStartDate || recapEndDate) && (
                     <button
@@ -3013,7 +3170,7 @@ export default function CafePosPage() {
                         setRecapStartDate('')
                         setRecapEndDate('')
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-300 cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#d8c7b6] cursor-pointer"
                     >
                       Reset
                     </button>
@@ -3038,7 +3195,7 @@ export default function CafePosPage() {
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                     <tr>
                       <th className="py-2">Nama Pekerja</th>
                       <th className="py-2">Role</th>
@@ -3048,22 +3205,22 @@ export default function CafePosPage() {
                       <th className="py-2 text-right">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-800/70 text-xs">
+                  <tbody className="divide-y divide-[#3d3028]/70 text-xs">
                     {attendanceRecapSummary.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-5 text-center text-stone-500">
+                        <td colSpan={6} className="py-5 text-center text-[#9c8977]">
                           Belum ada data rekap absensi pada rentang tanggal yang dipilih.
                         </td>
                       </tr>
                     ) : (
                       attendanceRecapSummary.map((item) => (
                         <tr key={item.staffName}>
-                          <td className="py-2.5 font-semibold text-stone-100">{item.staffName}</td>
-                          <td className="py-2.5 uppercase text-stone-400">{item.role}</td>
-                          <td className="py-2.5 text-right font-semibold text-stone-200">
+                          <td className="py-2.5 font-semibold text-[#f5ede3]">{item.staffName}</td>
+                          <td className="py-2.5 uppercase text-[#b8a694]">{item.role}</td>
+                          <td className="py-2.5 text-right font-semibold text-[#f5ede3]">
                             {item.totalDays} hari
                           </td>
-                          <td className="py-2.5 text-right text-stone-300">{item.totalSessions}x</td>
+                          <td className="py-2.5 text-right text-[#d8c7b6]">{item.totalSessions}x</td>
                           <td
                             style={{ color: activeAccent }}
                             className="py-2.5 text-right font-mono font-bold"
@@ -3076,7 +3233,7 @@ export default function CafePosPage() {
                                 Sedang Bertugas
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-400 border border-stone-700 text-[10px]">
+                              <span className="px-2 py-0.5 rounded bg-[#332720] text-[#b8a694] border border-[#4a3a30] text-[10px]">
                                 Off / Selesai
                               </span>
                             )}
@@ -3098,25 +3255,25 @@ export default function CafePosPage() {
           <form
             onSubmit={handleCreateEvent}
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+            className="border border-[#3d3028] rounded-2xl p-5 space-y-4 h-fit"
           >
             <h2 className="font-bold text-lg">Buat Event Baru (Owner)</h2>
-            <p className="text-xs text-stone-400">
+            <p className="text-xs text-[#b8a694]">
               Saat event dipilih aktif, seluruh transaksi di kasir otomatis mendapat diskon sesuai persen event tersebut.
             </p>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Nama Event</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Nama Event</label>
               <input
                 type="text"
                 required
                 value={newEventName}
                 onChange={(e) => setNewEventName(e.target.value)}
                 placeholder="Contoh: Back to School"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Diskon Otomatis (%)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Diskon Otomatis (%)</label>
               <input
                 type="number"
                 min={0}
@@ -3124,17 +3281,17 @@ export default function CafePosPage() {
                 required
                 value={newEventDiscount}
                 onChange={(e) => setNewEventDiscount(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Keterangan / Syarat (Opsional)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Keterangan / Syarat (Opsional)</label>
               <input
                 type="text"
                 value={newEventDesc}
                 onChange={(e) => setNewEventDesc(e.target.value)}
                 placeholder="Misal: Tunjukkan kartu pelajar/mahasiswa"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <button
@@ -3148,7 +3305,7 @@ export default function CafePosPage() {
 
           <div
             style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
+            className="lg:col-span-2 border border-[#3d3028] rounded-2xl p-5 space-y-4"
           >
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h2 className="font-bold text-lg">Pilih Event Berjalan</h2>
@@ -3171,7 +3328,7 @@ export default function CafePosPage() {
                     key={ev.id}
                     style={isRunning ? { borderColor: activeAccent } : undefined}
                     className={`bg-black/40 rounded-xl p-4 border flex flex-col justify-between gap-3 ${
-                      isRunning ? 'border-2' : 'border-stone-800'
+                      isRunning ? 'border-2' : 'border-[#3d3028]'
                     }`}
                   >
                     <div>
@@ -3185,11 +3342,11 @@ export default function CafePosPage() {
                         </span>
                       </div>
                       {ev.description && (
-                        <p className="text-xs text-stone-400 mt-1.5">{ev.description}</p>
+                        <p className="text-xs text-[#b8a694] mt-1.5">{ev.description}</p>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-800/80">
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#3d3028]/80">
                       <button
                         type="button"
                         onClick={() => handleSelectActiveEvent(isRunning ? null : ev)}
@@ -3201,7 +3358,7 @@ export default function CafePosPage() {
                         className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                           isRunning
                             ? ''
-                            : 'bg-stone-800 hover:bg-stone-700 text-stone-100'
+                            : 'bg-[#332720] hover:bg-[#42332a] text-[#f5ede3]'
                         }`}
                       >
                         {isRunning ? 'Sedang Aktif (Klik Matikan)' : 'Aktifkan Event Ini'}
@@ -3210,7 +3367,7 @@ export default function CafePosPage() {
                       <button
                         type="button"
                         onClick={() => handleDeleteEvent(ev)}
-                        className="text-xs text-stone-500 hover:text-rose-400 cursor-pointer"
+                        className="text-xs text-[#9c8977] hover:text-rose-400 cursor-pointer"
                       >
                         Hapus
                       </button>
@@ -3230,10 +3387,10 @@ export default function CafePosPage() {
             <form
               onSubmit={handleAddMemberManual}
               style={{ backgroundColor: activeCard }}
-              className="border border-stone-800 rounded-2xl p-5 space-y-3"
+              className="border border-[#3d3028] rounded-2xl p-5 space-y-3"
             >
               <h2 className="font-bold text-base">Catat Member Baru</h2>
-              <p className="text-xs text-stone-400">
+              <p className="text-xs text-[#b8a694]">
                 Saat transaksi di kasir, nomor HP / nama juga otomatis tercatat meski tidak diisi di sini dulu.
               </p>
               <input
@@ -3242,14 +3399,14 @@ export default function CafePosPage() {
                 value={newMemberPhone}
                 onChange={(e) => setNewMemberPhone(e.target.value)}
                 placeholder="Nomor WhatsApp (misal: 0812...)"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
               <input
                 type="text"
                 value={newMemberName}
                 onChange={(e) => setNewMemberName(e.target.value)}
                 placeholder="Nama Pelanggan (opsional)"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
               <button
                 type="submit"
@@ -3263,10 +3420,10 @@ export default function CafePosPage() {
             {isManagerOrOwner && (
               <div
                 style={{ backgroundColor: activeCard }}
-                className="border border-stone-800 rounded-2xl p-5 space-y-3"
+                className="border border-[#3d3028] rounded-2xl p-5 space-y-3"
               >
                 <h2 className="font-bold text-base">Pengaturan Promo Pembelian ke-N</h2>
-                <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs text-[#f5ede3] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={memberPromo.enabled}
@@ -3277,7 +3434,7 @@ export default function CafePosPage() {
                   Aktifkan notifikasi reward member
                 </label>
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1">
+                  <label className="block text-xs text-[#b8a694] mb-1">
                     Target Kelipatan Pembelian (contoh: 10)
                   </label>
                   <input
@@ -3290,12 +3447,12 @@ export default function CafePosPage() {
                         targetCount: Math.max(1, Number(e.target.value) || 10),
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-xs text-stone-400 mb-1">Diskon (%)</label>
+                    <label className="block text-xs text-[#b8a694] mb-1">Diskon (%)</label>
                     <input
                       type="number"
                       min={0}
@@ -3307,11 +3464,11 @@ export default function CafePosPage() {
                           discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
                         }))
                       }
-                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-stone-400 mb-1">Atau Nominal (Rp)</label>
+                    <label className="block text-xs text-[#b8a694] mb-1">Atau Nominal (Rp)</label>
                     <input
                       type="text"
                       inputMode="numeric"
@@ -3322,7 +3479,7 @@ export default function CafePosPage() {
                           discountNominal: parseThousandsInput(e.target.value),
                         }))
                       }
-                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
+                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm font-mono text-right"
                     />
                   </div>
                 </div>
@@ -3332,12 +3489,12 @@ export default function CafePosPage() {
 
           <div
             style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5"
+            className="lg:col-span-2 border border-[#3d3028] rounded-2xl p-5"
           >
             <h2 className="font-bold text-lg mb-4">Daftar Member ({members.length})</h2>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                   <tr>
                     <th className="py-2">Nama</th>
                     <th className="py-2">No. WA</th>
@@ -3346,10 +3503,10 @@ export default function CafePosPage() {
                     <th className="py-2 text-right">Info WA</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800/70">
+                <tbody className="divide-y divide-[#3d3028]/70">
                   {members.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-xs text-stone-500">
+                      <td colSpan={5} className="py-6 text-center text-xs text-[#9c8977]">
                         Belum ada data member tercatat.
                       </td>
                     </tr>
@@ -3369,7 +3526,7 @@ export default function CafePosPage() {
                       return (
                         <tr key={m.id}>
                           <td className="py-2.5 font-medium">{m.name || '-'}</td>
-                          <td className="py-2.5 font-mono text-xs text-stone-300">{m.phone}</td>
+                          <td className="py-2.5 font-mono text-xs text-[#d8c7b6]">{m.phone}</td>
                           <td className="py-2.5 text-xs">
                             <span className="font-bold">{m.visit_count}x</span>
                             {hitTarget && (
@@ -3392,7 +3549,7 @@ export default function CafePosPage() {
                                 Chat WA
                               </a>
                             ) : (
-                              <span className="text-xs text-stone-500">-</span>
+                              <span className="text-xs text-[#9c8977]">-</span>
                             )}
                           </td>
                         </tr>
@@ -3412,61 +3569,61 @@ export default function CafePosPage() {
           <form
             onSubmit={handleAddProduct}
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+            className="border border-[#3d3028] rounded-2xl p-5 space-y-4 h-fit"
           >
             <h2 className="font-bold text-lg">Tambah Menu & Varian</h2>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Nama Menu</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Nama Menu</label>
               <input
                 type="text"
                 required
                 value={newProdName}
                 onChange={(e) => setNewProdName(e.target.value)}
                 placeholder="Contoh: Manual Brew"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Kategori</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Kategori</label>
                 <input
                   type="text"
                   value={newProdCategory}
                   onChange={(e) => setNewProdCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Harga Awal (Rp)</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Harga Awal (Rp)</label>
                 <input
                   type="text"
                   inputMode="numeric"
                   value={newProdPrice}
                   onChange={(e) => setNewProdPrice(formatThousandsInput(e.target.value))}
                   placeholder="0 (opsional)"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm font-mono text-right"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Varian / Beans (pisah dengan /)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Varian / Beans (pisah dengan /)</label>
               <input
                 type="text"
                 value={newProdVariants}
                 onChange={(e) => setNewProdVariants(e.target.value)}
                 placeholder="Gayo / Kintamani"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">HPP (Opsional)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">HPP (Opsional)</label>
               <input
                 type="text"
                 inputMode="numeric"
                 value={newProdHpp}
                 onChange={(e) => setNewProdHpp(formatThousandsInput(e.target.value))}
                 placeholder="0 (isi nanti)"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm font-mono text-right"
               />
             </div>
             <button
@@ -3480,7 +3637,7 @@ export default function CafePosPage() {
 
           <div
             style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
+            className="lg:col-span-2 border border-[#3d3028] rounded-2xl p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-bold text-lg">
@@ -3492,14 +3649,14 @@ export default function CafePosPage() {
                   value={manageMenuSearch}
                   onChange={(e) => setManageMenuSearch(e.target.value)}
                   placeholder="Cari menu, kategori, varian..."
-                  className="w-full pl-3 pr-8 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-stone-500"
+                  className="w-full pl-3 pr-8 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3] placeholder:text-[#8c7864] focus:outline-none"
                 />
                 {manageMenuSearch && (
                   <button
                     type="button"
                     onClick={() => setManageMenuSearch('')}
                     aria-label="Hapus pencarian daftar menu"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-100 text-sm font-bold cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#b8a694] hover:text-white text-sm font-bold cursor-pointer"
                   >
                     ×
                   </button>
@@ -3509,14 +3666,14 @@ export default function CafePosPage() {
 
             <div className="space-y-3">
               {filteredManageProducts.length === 0 ? (
-                <p className="py-6 text-center text-xs text-stone-500">
+                <p className="py-6 text-center text-xs text-[#9c8977]">
                   Tidak ada menu yang cocok dengan pencarian &quot;{manageMenuSearch}&quot;.
                 </p>
               ) : (
                 filteredManageProducts.map((prod) => (
                   <div
                     key={prod.id}
-                    className="bg-black/40 border border-stone-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="bg-black/40 border border-[#3d3028] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="space-y-2 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -3524,16 +3681,16 @@ export default function CafePosPage() {
                           type="text"
                           defaultValue={prod.name}
                           onBlur={(e) => handleUpdateName(prod, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-sm font-semibold text-stone-100 w-52 focus:outline-none"
+                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-[#3d3028] text-sm font-semibold text-[#f5ede3] w-52 focus:outline-none"
                         />
-                        <span className="text-[11px] px-2 py-0.5 rounded bg-black/50 text-stone-400 border border-stone-800">
+                        <span className="text-[11px] px-2 py-0.5 rounded bg-black/50 text-[#b8a694] border border-[#3d3028]">
                           {prod.category}
                         </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-stone-400">Harga:</span>
+                          <span className="text-xs text-[#b8a694]">Harga:</span>
                           <input
                             type="text"
                             inputMode="numeric"
@@ -3543,12 +3700,12 @@ export default function CafePosPage() {
                             }}
                             onBlur={(e) => handleUpdateSellingPrice(prod, e.target.value)}
                             style={{ color: activeAccent }}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono font-semibold w-28 text-right"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-[#3d3028] text-xs font-mono font-semibold w-28 text-right"
                           />
                         </div>
 
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-stone-400">HPP:</span>
+                          <span className="text-xs text-[#b8a694]">HPP:</span>
                           <input
                             type="text"
                             inputMode="numeric"
@@ -3557,12 +3714,12 @@ export default function CafePosPage() {
                               e.target.value = formatThousandsInput(e.target.value)
                             }}
                             onBlur={(e) => handleUpdateHpp(prod, e.target.value)}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono text-stone-200 w-24 text-right"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-[#3d3028] text-xs font-mono text-[#d8c7b6] w-24 text-right"
                           />
                         </div>
 
                         <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
-                          <span className="text-xs text-stone-400">Varian:</span>
+                          <span className="text-xs text-[#b8a694]">Varian:</span>
                           <input
                             type="text"
                             defaultValue={prod.variant_info || ''}
@@ -3572,7 +3729,7 @@ export default function CafePosPage() {
                                 handleUpdateVariantInfo(prod, e.target.value)
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 flex-1"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-[#3d3028] text-xs text-[#d8c7b6] flex-1"
                           />
                         </div>
                       </div>
@@ -3584,7 +3741,7 @@ export default function CafePosPage() {
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                         prod.is_available
                           ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                          : 'bg-stone-800 text-stone-400 border border-stone-700'
+                          : 'bg-[#332720] text-[#b8a694] border border-[#4a3a30]'
                       }`}
                     >
                       {prod.is_available ? 'Tersedia' : 'Nonaktif'}
@@ -3603,27 +3760,27 @@ export default function CafePosPage() {
           <form
             onSubmit={handleAddPurchase}
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+            className="border border-[#3d3028] rounded-2xl p-5 space-y-4 h-fit"
           >
             <h2 className="font-bold text-lg">Catat Pembelian / Belanja</h2>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Nama Barang / Bahan</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Nama Barang / Bahan</label>
               <input
                 type="text"
                 required
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
                 placeholder="Contoh: Susu UHT Full Cream"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Kategori</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Kategori</label>
                 <select
                   value={purchaseCategory}
                   onChange={(e) => setPurchaseCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 >
                   <option value="Bahan Baku">Bahan Baku</option>
                   <option value="Kemasan">Kemasan</option>
@@ -3631,7 +3788,7 @@ export default function CafePosPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Total Biaya (Rp)</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Total Biaya (Rp)</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -3639,38 +3796,38 @@ export default function CafePosPage() {
                   value={totalCostInput}
                   onChange={(e) => setTotalCostInput(formatThousandsInput(e.target.value))}
                   placeholder="197.987"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right font-semibold"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm font-mono text-right font-semibold"
                 />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Jumlah</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Jumlah</label>
                 <input
                   type="number"
                   step="0.1"
                   value={qtyInput}
                   onChange={(e) => setQtyInput(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Satuan</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Satuan</label>
                 <input
                   type="text"
                   value={unitInput}
                   onChange={(e) => setUnitInput(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs text-stone-400 mb-1">Toko / Supplier (Opsional)</label>
+              <label className="block text-xs text-[#b8a694] mb-1">Toko / Supplier (Opsional)</label>
               <input
                 type="text"
                 value={supplierInput}
                 onChange={(e) => setSupplierInput(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
               />
             </div>
             <button
@@ -3684,12 +3841,12 @@ export default function CafePosPage() {
 
           <div
             style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5"
+            className="lg:col-span-2 border border-[#3d3028] rounded-2xl p-5"
           >
             <h2 className="font-bold text-lg mb-4">Riwayat Pembelian Terbaru</h2>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                   <tr>
                     <th className="py-2">Tanggal</th>
                     <th className="py-2">Item</th>
@@ -3698,13 +3855,13 @@ export default function CafePosPage() {
                     <th className="py-2 text-right">Biaya</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800/70">
+                <tbody className="divide-y divide-[#3d3028]/70">
                   {purchases.map((p) => (
                     <tr key={p.id}>
-                      <td className="py-2.5 text-stone-400">{p.purchase_date}</td>
+                      <td className="py-2.5 text-[#b8a694]">{p.purchase_date}</td>
                       <td className="py-2.5 font-medium">{p.item_name}</td>
-                      <td className="py-2.5 text-stone-300">{p.category}</td>
-                      <td className="py-2.5 text-stone-300">
+                      <td className="py-2.5 text-[#d8c7b6]">{p.category}</td>
+                      <td className="py-2.5 text-[#d8c7b6]">
                         {p.quantity} {p.unit}
                       </td>
                       <td style={{ color: activeAccent }} className="py-2.5 text-right font-semibold">
@@ -3722,15 +3879,14 @@ export default function CafePosPage() {
       {/* TAB LAPORAN, NERACA BULANAN & DATA SHIFT (MANAGER & OWNER) */}
       {activeTab === 'report' && isManagerOrOwner && (
         <div className="p-6 space-y-6 print:hidden">
-          {/* NERACA LAPORAN BULANAN */}
           <div
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4"
+            className="border border-[#3d3028] rounded-2xl p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-bold text-lg">Neraca Laporan Bulanan</h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-[#b8a694]">
                   Perbandingan omzet penjualan, pengeluaran belanja, arus kas bersih, dan laba kotor HPP tiap bulan.
                 </p>
               </div>
@@ -3746,7 +3902,7 @@ export default function CafePosPage() {
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                   <tr>
                     <th className="py-2">Bulan</th>
                     <th className="py-2 text-right">Transaksi</th>
@@ -3757,18 +3913,18 @@ export default function CafePosPage() {
                     <th className="py-2 text-right">Laba Kotor (HPP)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800/70 text-xs">
+                <tbody className="divide-y divide-[#3d3028]/70 text-xs">
                   {monthlyBalanceRows.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-stone-500">
+                      <td colSpan={7} className="py-6 text-center text-[#9c8977]">
                         Belum ada data transaksi atau belanja untuk menyusun neraca bulanan.
                       </td>
                     </tr>
                   ) : (
                     monthlyBalanceRows.map((row) => (
                       <tr key={row.monthKey}>
-                        <td className="py-2.5 font-semibold text-stone-100">{row.monthLabel}</td>
-                        <td className="py-2.5 text-right text-stone-300">{row.orderCount}x</td>
+                        <td className="py-2.5 font-semibold text-[#f5ede3]">{row.monthLabel}</td>
+                        <td className="py-2.5 text-right text-[#d8c7b6]">{row.orderCount}x</td>
                         <td
                           style={{ color: activeAccent }}
                           className="py-2.5 text-right font-mono font-semibold"
@@ -3785,7 +3941,7 @@ export default function CafePosPage() {
                         >
                           {formatRupiah(row.netCashFlow)}
                         </td>
-                        <td className="py-2.5 text-right font-mono text-stone-300">
+                        <td className="py-2.5 text-right font-mono text-[#d8c7b6]">
                           {formatRupiah(row.totalHpp)}
                         </td>
                         <td
@@ -3803,15 +3959,14 @@ export default function CafePosPage() {
             </div>
           </div>
 
-          {/* Filter Periode Detail */}
           <div
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4"
+            className="border border-[#3d3028] rounded-2xl p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-bold text-base">Filter Detail Transaksi & Shift</h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-[#b8a694]">
                   Menampilkan data:{' '}
                   <span style={{ color: activeAccent }} className="font-semibold">
                     {reportRangeLabel}
@@ -3837,7 +3992,7 @@ export default function CafePosPage() {
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                       reportPreset === opt.id
                         ? ''
-                        : 'bg-black/40 text-stone-300 border border-stone-700 hover:border-stone-600'
+                        : 'bg-black/40 text-[#d8c7b6] border border-[#4a3a30] hover:border-[#665043]'
                     }`}
                   >
                     {opt.label}
@@ -3847,23 +4002,23 @@ export default function CafePosPage() {
             </div>
 
             {reportPreset === 'custom' && (
-              <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-stone-800">
+              <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-[#3d3028]">
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1">Dari Tanggal</label>
+                  <label className="block text-xs text-[#b8a694] mb-1">Dari Tanggal</label>
                   <input
                     type="date"
                     value={customStartDate}
                     onChange={(e) => setCustomStartDate(e.target.value)}
-                    className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                    className="px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1">Sampai Tanggal</label>
+                  <label className="block text-xs text-[#b8a694] mb-1">Sampai Tanggal</label>
                   <input
                     type="date"
                     value={customEndDate}
                     onChange={(e) => setCustomEndDate(e.target.value)}
-                    className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                    className="px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#f5ede3]"
                   />
                 </div>
                 {(customStartDate || customEndDate) && (
@@ -3873,7 +4028,7 @@ export default function CafePosPage() {
                       setCustomStartDate('')
                       setCustomEndDate('')
                     }}
-                    className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-300 cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-xs text-[#d8c7b6] cursor-pointer"
                   >
                     Reset Tanggal
                   </button>
@@ -3883,14 +4038,14 @@ export default function CafePosPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
-              <p className="text-xs text-stone-400">Total Penjualan ({reportRangeLabel})</p>
+            <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5">
+              <p className="text-xs text-[#b8a694]">Total Penjualan ({reportRangeLabel})</p>
               <p style={{ color: activeAccent }} className="text-2xl font-bold mt-1">
                 {formatRupiah(totalSales)}
               </p>
             </div>
-            <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
-              <p className="text-xs text-stone-400">Total Penjualan Bersih</p>
+            <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5">
+              <p className="text-xs text-[#b8a694]">Total Penjualan Bersih</p>
               <p
                 className={`text-2xl font-bold mt-1 ${
                   netSalesAfterPurchases >= 0 ? 'text-emerald-400' : 'text-rose-400'
@@ -3898,26 +4053,25 @@ export default function CafePosPage() {
               >
                 {formatRupiah(netSalesAfterPurchases)}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">
+              <p className="text-[11px] text-[#9c8977] mt-1">
                 Penjualan − Belanja (Laba HPP: {formatRupiah(grossProfitFromHpp)})
               </p>
             </div>
-            <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
-              <p className="text-xs text-stone-400">Estimasi HPP Terjual</p>
-              <p className="text-2xl font-bold text-stone-100 mt-1">{formatRupiah(totalOrdersHpp)}</p>
+            <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5">
+              <p className="text-xs text-[#b8a694]">Estimasi HPP Terjual</p>
+              <p className="text-2xl font-bold text-[#f5ede3] mt-1">{formatRupiah(totalOrdersHpp)}</p>
             </div>
-            <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
-              <p className="text-xs text-stone-400">Total Pembelian / Belanja</p>
+            <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5">
+              <p className="text-xs text-[#b8a694]">Total Pembelian / Belanja</p>
               <p className="text-2xl font-bold text-rose-400 mt-1">{formatRupiah(totalPurchases)}</p>
             </div>
           </div>
 
-          {/* Riwayat Data Shift Kasir */}
-          <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-3">
+          <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-bold text-lg">Data Shift Kasir ({filteredShifts.length})</h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-[#b8a694]">
                   Rekap buka/tutup shift, modal kas awal, serta uang kas aktual saat tutup shift.
                 </p>
               </div>
@@ -3934,7 +4088,7 @@ export default function CafePosPage() {
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                <thead className="border-b border-[#3d3028] text-[#b8a694] text-xs">
                   <tr>
                     <th className="py-2">Staf / Kasir</th>
                     <th className="py-2">Nama Shift</th>
@@ -3945,23 +4099,23 @@ export default function CafePosPage() {
                     <th className="py-2 text-right">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800/70 text-xs">
+                <tbody className="divide-y divide-[#3d3028]/70 text-xs">
                   {filteredShifts.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-5 text-center text-stone-500">
+                      <td colSpan={7} className="py-5 text-center text-[#9c8977]">
                         Belum ada data shift pada periode ini.
                       </td>
                     </tr>
                   ) : (
                     filteredShifts.map((s) => (
                       <tr key={s.id}>
-                        <td className="py-2.5 font-semibold text-stone-100">{s.staff_name}</td>
-                        <td className="py-2.5 text-stone-300">{s.shift_label || 'Shift'}</td>
-                        <td className="py-2.5 text-stone-300">{formatDateTime(s.clock_in)}</td>
-                        <td className="py-2.5 text-stone-300">
+                        <td className="py-2.5 font-semibold text-[#f5ede3]">{s.staff_name}</td>
+                        <td className="py-2.5 text-[#d8c7b6]">{s.shift_label || 'Shift'}</td>
+                        <td className="py-2.5 text-[#d8c7b6]">{formatDateTime(s.clock_in)}</td>
+                        <td className="py-2.5 text-[#d8c7b6]">
                           {s.clock_out ? formatDateTime(s.clock_out) : '-'}
                         </td>
-                        <td className="py-2.5 text-right font-mono text-stone-200">
+                        <td className="py-2.5 text-right font-mono text-[#f5ede3]">
                           {formatRupiah(s.opening_cash)}
                         </td>
                         <td
@@ -3976,7 +4130,7 @@ export default function CafePosPage() {
                               Aktif
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-400 border border-stone-700 text-[10px] font-semibold uppercase">
+                            <span className="px-2 py-0.5 rounded bg-[#332720] text-[#b8a694] border border-[#4a3a30] text-[10px] font-semibold uppercase">
                               Selesai
                             </span>
                           )}
@@ -3989,13 +4143,13 @@ export default function CafePosPage() {
             </div>
           </div>
 
-          <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-4">
+          <div style={{ backgroundColor: activeCard }} className="border border-[#3d3028] rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-bold text-lg">
                   Riwayat Transaksi & Rincian Item ({filteredOrders.length} transaksi)
                 </h2>
-                <p className="text-xs text-stone-400 mt-0.5">
+                <p className="text-xs text-[#b8a694] mt-0.5">
                   Klik pada item pesanan untuk mengubah status <span className="text-amber-300">[Belum Keluar]</span> menjadi <span className="text-emerald-300">[Sudah Keluar]</span>.
                 </p>
               </div>
@@ -4004,13 +4158,13 @@ export default function CafePosPage() {
                 value={reportSearch}
                 onChange={(e) => setReportSearch(e.target.value)}
                 placeholder="Cari no. order, nama/kasir, atau menu..."
-                className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-full sm:w-72"
+                className="px-3 py-1.5 rounded-lg bg-black/40 border border-[#4a3a30] text-xs w-full sm:w-72"
               />
             </div>
 
             <div className="space-y-3">
               {filteredOrders.length === 0 ? (
-                <p className="py-6 text-center text-xs text-stone-500">
+                <p className="py-6 text-center text-xs text-[#9c8977]">
                   Tidak ada transaksi pada periode atau pencarian yang dipilih.
                 </p>
               ) : (
@@ -4022,15 +4176,15 @@ export default function CafePosPage() {
                   return (
                     <div
                       key={o.id}
-                      className="bg-black/40 border border-stone-800 rounded-xl p-4 space-y-2.5"
+                      className="bg-black/40 border border-[#3d3028] rounded-xl p-4 space-y-2.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-stone-100">{o.order_number}</span>
-                          <span className="text-stone-400">• {formatDateTime(o.created_at)}</span>
-                          <span className="text-stone-300">• Kasir: {o.cashier_name || '-'}</span>
+                          <span className="font-mono font-bold text-[#f5ede3]">{o.order_number}</span>
+                          <span className="text-[#b8a694]">• {formatDateTime(o.created_at)}</span>
+                          <span className="text-[#d8c7b6]">• Kasir: {o.cashier_name || '-'}</span>
                           {o.customer_name && (
-                            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-200 font-semibold">
+                            <span className="px-2 py-0.5 rounded bg-[#332720] text-[#f5ede3] font-semibold">
                               {o.customer_name}
                             </span>
                           )}
@@ -4040,7 +4194,7 @@ export default function CafePosPage() {
                         </div>
 
                         <div className="flex items-center gap-2.5 flex-wrap">
-                          <span className="uppercase text-xs text-stone-400">{o.payment_method}</span>
+                          <span className="uppercase text-xs text-[#b8a694]">{o.payment_method}</span>
                           <span className="font-bold text-sm text-emerald-400">
                             {formatRupiah(o.total_amount)}
                           </span>
@@ -4057,16 +4211,16 @@ export default function CafePosPage() {
                             type="button"
                             disabled={loadingReceiptId === o.id}
                             onClick={() => handleOpenReceiptFromOrder(o)}
-                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-black/50 hover:bg-black/70 text-stone-200 border border-stone-700 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-black/50 hover:bg-black/70 text-[#f5ede3] border border-[#4a3a30] cursor-pointer"
                           >
                             {loadingReceiptId === o.id ? 'Memuat...' : 'Lihat Struk'}
                           </button>
                         </div>
                       </div>
 
-                      <div className="pt-2 border-t border-stone-800/80 text-xs text-stone-300">
+                      <div className="pt-2 border-t border-[#3d3028]/80 text-xs text-[#d8c7b6]">
                         {items.length === 0 ? (
-                          <span className="text-stone-500 italic">Rincian item belum tercatat</span>
+                          <span className="text-[#9c8977] italic">Rincian item belum tercatat</span>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
                             {items.map((it, idx) => {
@@ -4085,7 +4239,7 @@ export default function CafePosPage() {
                                 >
                                   <strong>{it.qty}x</strong> {it.product_name}
                                   {it.notes ? (
-                                    <span className="text-stone-400 italic"> ({it.notes})</span>
+                                    <span className="text-[#b8a694] italic"> ({it.notes})</span>
                                   ) : null}
                                 </button>
                               )
@@ -4102,67 +4256,78 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB CUSTOM TAMPILAN, WARNA, LOGO & BENTUK STRUK (KHUSUS OWNER) */}
+      {/* TAB CUSTOM TAMPILAN, WARNA LOGO, CREAM & COKLAT, SERTA BENTUK STRUK (KHUSUS OWNER) */}
       {activeTab === 'theme' && isOwner && (
         <div className="p-6 max-w-3xl mx-auto w-full print:hidden">
           <form
             onSubmit={handleSaveThemeSettings}
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-6 space-y-6"
+            className="border border-[#3d3028] rounded-2xl p-6 space-y-6"
           >
             <div>
-              <h2 className="font-bold text-lg">Kustomisasi Brand, Logo, Warna UI & Struk (Owner)</h2>
-              <p className="text-xs text-stone-400 mt-1">
-                Atur identitas café, palet warna aplikasi, serta ukuran dan teks cetakan struk kasir.
+              <h2 className="font-bold text-lg">Kustomisasi Brand, Warna Logo & Struk (Owner)</h2>
+              <p className="text-xs text-[#b8a694] mt-1">
+                Atur identitas café, warna cream & coklat atau warna yang diambil otomatis dari logo, serta ukuran cetakan struk.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Nama Café / Brand</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Nama Café / Brand</label>
                 <input
                   type="text"
                   value={cafeNameInput}
                   onChange={(e) => setCafeNameInput(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Upload Logo (PNG/JPG) atau Tempel URL</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Upload Logo (Otomatis Ambil Warna)</label>
                 <input
                   type="file"
                   accept="image/*"
                   onChange={handleLogoFileUpload}
-                  className="w-full text-xs text-stone-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-stone-800 file:text-stone-200 cursor-pointer"
+                  className="w-full text-xs text-[#d8c7b6] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#332720] file:text-[#f5ede3] cursor-pointer"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs text-stone-400 mb-1">URL / Data Logo</label>
-              <div className="flex items-center gap-3">
-                <input
-                  type="text"
-                  value={logoUrlInput}
-                  onChange={(e) => setLogoUrlInput(e.target.value)}
-                  placeholder="https://... atau hasil upload gambar di atas"
-                  className="flex-1 px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-xs"
-                />
-                {logoUrlInput && (
-                  <button
-                    type="button"
-                    onClick={() => setLogoUrlInput('')}
-                    className="px-3 py-2 rounded-lg bg-stone-800 text-xs text-rose-300 cursor-pointer"
-                  >
-                    Hapus Logo
-                  </button>
-                )}
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs text-[#b8a694]">URL / Data Logo</label>
+                <div className="flex items-center gap-3">
+                  {logoUrlInput && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleMatchColorsFromCurrentLogo}
+                        className="text-xs underline text-[#e6d5c1] hover:text-white cursor-pointer"
+                      >
+                        Sesuaikan Warna dengan Logo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLogoUrlInput('')}
+                        className="text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        Hapus Logo
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+              <input
+                type="text"
+                value={logoUrlInput}
+                onChange={(e) => setLogoUrlInput(e.target.value)}
+                placeholder="https://... atau hasil upload gambar di atas"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-xs"
+              />
             </div>
 
             <div>
-              <label className="block text-xs text-stone-400 mb-2">Preset Tema Cepat</label>
+              <label className="block text-xs text-[#b8a694] mb-2">Preset Tema Cream & Coklat</label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {THEME_PRESETS.map((preset) => (
                   <button
@@ -4176,14 +4341,14 @@ export default function CafePosPage() {
                     }}
                     className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                       themePresetInput === preset.key
-                        ? 'border-white bg-black/50'
-                        : 'border-stone-800 bg-black/30 hover:border-stone-700'
+                        ? 'border-[#f5ede3] bg-black/50'
+                        : 'border-[#3d3028] bg-black/30 hover:border-[#59463b]'
                     }`}
                   >
                     <div className="flex items-center gap-1.5 mb-2">
-                      <span style={{ backgroundColor: preset.bg }} className="w-4 h-4 rounded-full border border-stone-600" />
-                      <span style={{ backgroundColor: preset.card }} className="w-4 h-4 rounded-full border border-stone-600" />
-                      <span style={{ backgroundColor: preset.accent }} className="w-4 h-4 rounded-full border border-stone-600" />
+                      <span style={{ backgroundColor: preset.bg }} className="w-4 h-4 rounded-full border border-[#665043]" />
+                      <span style={{ backgroundColor: preset.card }} className="w-4 h-4 rounded-full border border-[#665043]" />
+                      <span style={{ backgroundColor: preset.accent }} className="w-4 h-4 rounded-full border border-[#665043]" />
                     </div>
                     <p className="text-xs font-medium">{preset.label}</p>
                   </button>
@@ -4193,8 +4358,8 @@ export default function CafePosPage() {
 
             <div className="grid grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Warna Aksen / Tombol</label>
-                <div className="flex items-center gap-2 bg-black/40 border border-stone-700 rounded-lg p-1.5">
+                <label className="block text-xs text-[#b8a694] mb-1">Warna Aksen / Tombol</label>
+                <div className="flex items-center gap-2 bg-black/40 border border-[#4a3a30] rounded-lg p-1.5">
                   <input
                     type="color"
                     value={accentColorInput}
@@ -4209,8 +4374,8 @@ export default function CafePosPage() {
               </div>
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Warna Background Utama</label>
-                <div className="flex items-center gap-2 bg-black/40 border border-stone-700 rounded-lg p-1.5">
+                <label className="block text-xs text-[#b8a694] mb-1">Warna Background Utama</label>
+                <div className="flex items-center gap-2 bg-black/40 border border-[#4a3a30] rounded-lg p-1.5">
                   <input
                     type="color"
                     value={bgColorInput}
@@ -4225,8 +4390,8 @@ export default function CafePosPage() {
               </div>
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Warna Kartu / Panel</label>
-                <div className="flex items-center gap-2 bg-black/40 border border-stone-700 rounded-lg p-1.5">
+                <label className="block text-xs text-[#b8a694] mb-1">Warna Kartu / Panel</label>
+                <div className="flex items-center gap-2 bg-black/40 border border-[#4a3a30] rounded-lg p-1.5">
                   <input
                     type="color"
                     value={cardColorInput}
@@ -4242,12 +4407,12 @@ export default function CafePosPage() {
             </div>
 
             {/* Pengaturan Bentuk & Isi Struk */}
-            <div className="pt-5 border-t border-stone-800 space-y-4">
+            <div className="pt-5 border-t border-[#3d3028] space-y-4">
               <h3 className="font-bold text-base">Pengaturan Bentuk & Isi Struk</h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1.5">Ukuran Kertas Struk</label>
+                  <label className="block text-xs text-[#b8a694] mb-1.5">Ukuran Kertas Struk</label>
                   <div className="grid grid-cols-2 gap-2">
                     {(['58mm', '80mm'] as const).map((w) => (
                       <button
@@ -4262,7 +4427,7 @@ export default function CafePosPage() {
                         className={`py-2 rounded-lg text-xs font-semibold cursor-pointer ${
                           receiptWidthInput === w
                             ? ''
-                            : 'bg-black/40 text-stone-300 border border-stone-700'
+                            : 'bg-black/40 text-[#d8c7b6] border border-[#4a3a30]'
                         }`}
                       >
                         Thermal {w}
@@ -4272,37 +4437,37 @@ export default function CafePosPage() {
                 </div>
 
                 <div className="flex items-end">
-                  <label className="flex items-center gap-2.5 bg-black/40 border border-stone-700 rounded-lg px-3.5 py-2.5 w-full cursor-pointer">
+                  <label className="flex items-center gap-2.5 bg-black/40 border border-[#4a3a30] rounded-lg px-3.5 py-2.5 w-full cursor-pointer">
                     <input
                       type="checkbox"
                       checked={showLogoOnReceiptInput}
                       onChange={(e) => setShowLogoOnReceiptInput(e.target.checked)}
                       className="w-4 h-4 cursor-pointer"
                     />
-                    <span className="text-xs text-stone-200">Tampilkan Logo di Kepala Struk</span>
+                    <span className="text-xs text-[#f5ede3]">Tampilkan Logo di Kepala Struk</span>
                   </label>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Alamat / Lokasi / Info Kontak di Struk</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Alamat / Lokasi / Info Kontak di Struk</label>
                 <input
                   type="text"
                   value={receiptAddressInput}
                   onChange={(e) => setReceiptAddressInput(e.target.value)}
                   placeholder="Contoh: Jl. Jenderal Sudirman, Metro • IG: @niskara.id"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-stone-400 mb-1">Pesan Penutup / Footer Struk</label>
+                <label className="block text-xs text-[#b8a694] mb-1">Pesan Penutup / Footer Struk</label>
                 <textarea
                   rows={2}
                   value={receiptFooterInput}
                   onChange={(e) => setReceiptFooterInput(e.target.value)}
                   placeholder="Terima kasih atas kunjungan Anda!"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-[#4a3a30] text-sm"
                 />
               </div>
             </div>
