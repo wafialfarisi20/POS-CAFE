@@ -153,6 +153,17 @@ type AppSettings = {
 
 type ReportRangePreset = 'all' | 'last_month' | 'last_8_months' | 'custom'
 
+type MonthlyBalanceRow = {
+  monthKey: string
+  monthLabel: string
+  orderCount: number
+  grossSales: number
+  totalHpp: number
+  grossProfit: number
+  totalPurchases: number
+  netCashFlow: number
+}
+
 const THEME_PRESETS = [
   {
     key: 'industrial',
@@ -214,14 +225,12 @@ const formatRupiah = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(amount || 0)
 
-// Helper format input angka ribuan bertitik (contoh: "197987" -> "197.987")
 const formatThousandsInput = (raw: string | number): string => {
   const digits = String(raw ?? '').replace(/\D/g, '')
   if (!digits) return ''
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
 }
 
-// Helper parsing angka ribuan bertitik menjadi number murni ("197.987" -> 197987)
 const parseThousandsInput = (formatted: string): number => {
   const digits = String(formatted ?? '').replace(/\D/g, '')
   return digits ? Number(digits) : 0
@@ -252,14 +261,23 @@ const toLocalDateKey = (date: Date) => {
   return `${y}-${m}-${d}`
 }
 
-const formatWorkDuration = (startIso: string, endIso: string | null | undefined) => {
+const getDurationMinutes = (startIso: string, endIso: string | null | undefined): number => {
   const start = new Date(startIso).getTime()
   const end = endIso ? new Date(endIso).getTime() : Date.now()
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return '-'
-  const totalMinutes = Math.floor((end - start) / 60000)
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return 0
+  return Math.floor((end - start) / 60000)
+}
+
+const formatMinutesLabel = (totalMinutes: number): string => {
+  if (totalMinutes <= 0) return '0m'
   const hours = Math.floor(totalMinutes / 60)
   const mins = totalMinutes % 60
   return hours > 0 ? `${hours}j ${mins}m` : `${mins}m`
+}
+
+const formatWorkDuration = (startIso: string, endIso: string | null | undefined) => {
+  const mins = getDurationMinutes(startIso, endIso)
+  return mins > 0 ? formatMinutesLabel(mins) : '-'
 }
 
 const normalizeWaPhone = (raw: string): string => {
@@ -345,6 +363,21 @@ const parseVariantLabels = (variantInfo: string | null): string[] => {
   return labels.length > 0 ? labels : ['Regular']
 }
 
+const downloadCsvFile = (filename: string, rows: string[][]) => {
+  const csvContent = rows
+    .map((r) => r.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\n')
+  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', filename)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
 export default function CafePosPage() {
   const [clientNow, setClientNow] = useState<Date | undefined>(undefined)
 
@@ -361,12 +394,14 @@ export default function CafePosPage() {
     'pos' | 'attendance' | 'events' | 'menu' | 'purchases' | 'report' | 'members' | 'theme'
   >('pos')
 
-  // State Absensi Pekerja
+  // State Absensi & Rekap Pekerja
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceRecord[]>([])
   const [attendanceStaffId, setAttendanceStaffId] = useState<string>('')
   const [attendanceNoteInput, setAttendanceNoteInput] = useState<string>('')
   const [attendanceDateFilter, setAttendanceDateFilter] = useState<string>('')
   const [attendanceSearch, setAttendanceSearch] = useState<string>('')
+  const [recapStartDate, setRecapStartDate] = useState<string>('')
+  const [recapEndDate, setRecapEndDate] = useState<string>('')
 
   const [products, setProducts] = useState<Product[]>([])
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
@@ -391,7 +426,7 @@ export default function CafePosPage() {
   const [receiptFooterInput, setReceiptFooterInput] = useState(DEFAULT_SETTINGS.receipt_footer)
   const [showLogoOnReceiptInput, setShowLogoOnReceiptInput] = useState(DEFAULT_SETTINGS.show_logo_on_receipt)
 
-  // State Event Promo
+  // State Event Promo (Owner Only)
   const [events, setEvents] = useState<CafeEvent[]>([])
   const [activeEvent, setActiveEvent] = useState<CafeEvent | null>(null)
   const [newEventName, setNewEventName] = useState('')
@@ -439,13 +474,17 @@ export default function CafePosPage() {
   const [totalCostInput, setTotalCostInput] = useState('')
   const [supplierInput, setSupplierInput] = useState('')
 
-  // State Laporan & Filter Periode
+  // State Laporan, Neraca Bulanan & Filter Periode
   const [orders, setOrders] = useState<OrderRow[]>([])
   const [orderItemsMap, setOrderItemsMap] = useState<Record<string, ReceiptItem[]>>({})
   const [reportSearch, setReportSearch] = useState('')
   const [reportPreset, setReportPreset] = useState<ReportRangePreset>('all')
   const [customStartDate, setCustomStartDate] = useState('')
   const [customEndDate, setCustomEndDate] = useState('')
+
+  // Pembagian Hak Akses Berdasarkan Role
+  const isOwner = currentUser?.role === 'owner'
+  const isManagerOrOwner = currentUser?.role === 'owner' || currentUser?.role === 'manager'
 
   useEffect(() => {
     try {
@@ -508,8 +547,14 @@ export default function CafePosPage() {
   useEffect(() => {
     if (currentUser) {
       setAttendanceStaffId(currentUser.id)
+      // Pastikan tab yang aktif selalu sesuai izin role saat berpindah akun
+      if (currentUser.role === 'cashier' && !['pos', 'attendance', 'members'].includes(activeTab)) {
+        setActiveTab('pos')
+      } else if (currentUser.role === 'manager' && ['events', 'theme'].includes(activeTab)) {
+        setActiveTab('pos')
+      }
     }
-  }, [currentUser])
+  }, [currentUser, activeTab])
 
   const applySettingsToForm = (cfg: AppSettings) => {
     const normalized: AppSettings = {
@@ -548,15 +593,15 @@ export default function CafePosPage() {
     ] = await Promise.all([
       supabase.from('products').select('*').order('name'),
       supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
-      supabase.from('shifts').select('*').order('clock_in', { ascending: false }).limit(200),
-      supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(2000),
-      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
+      supabase.from('shifts').select('*').order('clock_in', { ascending: false }).limit(300),
+      supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
+      supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(3000),
+      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(1000),
       supabase.from('events').select('*').order('created_at', { ascending: false }),
       supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
       supabase.from('members').select('*').order('visit_count', { ascending: false }),
       supabase.from('staff_profiles').select('id, full_name, pin_code, role').eq('is_active', true).order('full_name'),
-      supabase.from('attendance_logs').select('*').order('clock_in', { ascending: false }).limit(300),
+      supabase.from('attendance_logs').select('*').order('clock_in', { ascending: false }).limit(500),
     ])
 
     if (prodRes.data) setProducts(prodRes.data)
@@ -587,7 +632,6 @@ export default function CafePosPage() {
       setStaffList(staffRes.data)
     }
 
-    // Sinkronisasi data absen antara Supabase & localStorage agar tidak pernah hilang saat pindah akun
     let localAtt: AttendanceRecord[] = []
     try {
       const rawLocal = localStorage.getItem('pos_cafe_attendance')
@@ -612,7 +656,6 @@ export default function CafePosPage() {
           ? String(row.date_key)
           : toLocalDateKey(new Date(String(row.clock_in || Date.now()))),
       }))
-      // Gabungkan jika ada record lokal yang belum tersinkron ke server
       const localOnly = localAtt.filter((l) => l.id.startsWith('att-'))
       setAttendanceLogs([...localOnly, ...mappedAtt])
     } else if (localAtt.length > 0) {
@@ -640,13 +683,15 @@ export default function CafePosPage() {
     loadInitialData()
   }, [])
 
+  // Kasir hanya bisa absen untuk akun sendiri; Manager/Owner bisa pilih staf lain
   const targetAttendanceStaff: StaffProfile | null = useMemo(() => {
+    if (!isManagerOrOwner) return currentUser
     if (attendanceStaffId) {
       const matched = staffList.find((s) => s.id === attendanceStaffId)
       if (matched) return matched
     }
     return currentUser
-  }, [attendanceStaffId, staffList, currentUser])
+  }, [isManagerOrOwner, attendanceStaffId, staffList, currentUser])
 
   const openAttendanceForSelectedStaff = useMemo(() => {
     if (!targetAttendanceStaff) return undefined
@@ -741,6 +786,7 @@ export default function CafePosPage() {
   }
 
   const handleDeleteAttendance = async (record: AttendanceRecord) => {
+    if (!isManagerOrOwner) return
     setAttendanceLogs((prev) => {
       const next = prev.filter((row) => row.id !== record.id)
       try {
@@ -884,6 +930,7 @@ export default function CafePosPage() {
   }
 
   const handleSelectActiveEvent = async (ev: CafeEvent | null) => {
+    if (!isOwner) return
     setActiveEvent(ev)
     if (ev) {
       setDiscountPercentInput(String(ev.discount_percent))
@@ -904,7 +951,7 @@ export default function CafePosPage() {
 
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newEventName.trim()) return
+    if (!isOwner || !newEventName.trim()) return
 
     const pct = Math.min(100, Math.max(0, Number(newEventDiscount) || 0))
     const { data, error } = await supabase
@@ -928,6 +975,7 @@ export default function CafePosPage() {
   }
 
   const handleDeleteEvent = async (ev: CafeEvent) => {
+    if (!isOwner) return
     if (activeEvent?.id === ev.id) {
       await handleSelectActiveEvent(null)
     }
@@ -989,6 +1037,7 @@ export default function CafePosPage() {
 
   const handleSaveThemeSettings = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isOwner) return
     const payload: AppSettings = {
       id: 1,
       cafe_name: cafeNameInput.trim() || 'CAFÉ POS SYSTEM',
@@ -1425,7 +1474,7 @@ export default function CafePosPage() {
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newProdName.trim()) return
+    if (!isManagerOrOwner || !newProdName.trim()) return
 
     const { error } = await supabase.from('products').insert({
       name: newProdName.trim(),
@@ -1447,6 +1496,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateName = async (product: Product, rawName: string) => {
+    if (!isManagerOrOwner) return
     const nextName = rawName.trim()
     if (!nextName || nextName === product.name) return
 
@@ -1464,6 +1514,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateVariantInfo = async (product: Product, nextVariants: string) => {
+    if (!isManagerOrOwner) return
     const { error } = await supabase
       .from('products')
       .update({ variant_info: nextVariants.trim() || null })
@@ -1478,6 +1529,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateSellingPrice = async (product: Product, rawPrice: string) => {
+    if (!isManagerOrOwner) return
     const nextPrice = parseThousandsInput(rawPrice)
     if (nextPrice === Number(product.selling_price || 0)) return
 
@@ -1495,6 +1547,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateHpp = async (product: Product, rawHpp: string) => {
+    if (!isManagerOrOwner) return
     const nextHpp = parseThousandsInput(rawHpp)
     if (nextHpp === Number(product.hpp || 0)) return
 
@@ -1512,6 +1565,7 @@ export default function CafePosPage() {
   }
 
   const handleToggleProductAvailable = async (product: Product) => {
+    if (!isManagerOrOwner) return
     const nextState = !product.is_available
     const { error } = await supabase
       .from('products')
@@ -1527,7 +1581,7 @@ export default function CafePosPage() {
 
   const handleAddPurchase = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!itemName.trim()) return
+    if (!isManagerOrOwner || !itemName.trim()) return
 
     const parsedCost = parseThousandsInput(totalCostInput)
     const { error } = await supabase.from('purchases').insert({
@@ -1592,21 +1646,80 @@ export default function CafePosPage() {
     [allShifts, reportStart, reportEnd]
   )
 
+  // Neraca Laporan Bulanan (Agregasi Penjualan, HPP, dan Belanja per Bulan)
+  const monthlyBalanceRows = useMemo<MonthlyBalanceRow[]>(() => {
+    const map: Record<string, MonthlyBalanceRow> = {}
+
+    const ensureBucket = (rawDate: string | undefined) => {
+      if (!rawDate) return null
+      const parsed = new Date(rawDate.length === 10 ? `${rawDate}T12:00:00` : rawDate)
+      if (Number.isNaN(parsed.getTime())) return null
+      const monthKey = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`
+      if (!map[monthKey]) {
+        map[monthKey] = {
+          monthKey,
+          monthLabel: parsed.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }),
+          orderCount: 0,
+          grossSales: 0,
+          totalHpp: 0,
+          grossProfit: 0,
+          totalPurchases: 0,
+          netCashFlow: 0,
+        }
+      }
+      return map[monthKey]
+    }
+
+    for (const o of orders) {
+      const bucket = ensureBucket(o.created_at)
+      if (!bucket) continue
+      const salesVal = Number(o.total_amount || 0)
+      const hppVal = Number(o.total_hpp || 0)
+      bucket.orderCount += 1
+      bucket.grossSales += salesVal
+      bucket.totalHpp += hppVal
+    }
+
+    for (const p of purchases) {
+      const bucket = ensureBucket(p.purchase_date || p.created_at)
+      if (!bucket) continue
+      bucket.totalPurchases += Number(p.total_cost || 0)
+    }
+
+    return Object.values(map)
+      .map((row) => ({
+        ...row,
+        grossProfit: row.grossSales - row.totalHpp,
+        netCashFlow: row.grossSales - row.totalPurchases,
+      }))
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey))
+  }, [orders, purchases])
+
   const totalSales = filteredOrders.reduce((acc, o) => acc + Number(o.total_amount || 0), 0)
   const totalOrdersHpp = filteredOrders.reduce((acc, o) => acc + Number(o.total_hpp || 0), 0)
   const totalPurchases = filteredPurchases.reduce((acc, p) => acc + Number(p.total_cost || 0), 0)
   const netSalesAfterPurchases = totalSales - totalPurchases
   const grossProfitFromHpp = totalSales - totalOrdersHpp
-  const canManageMenu = currentUser?.role === 'owner' || currentUser?.role === 'manager'
 
   const todayKey = clientNow ? toLocalDateKey(clientNow) : ''
   const activeDutyLogs = useMemo(
     () => attendanceLogs.filter((rec) => rec.clock_out === null),
     [attendanceLogs]
   )
+
+  // Kasir hanya melihat log absennya sendiri; Manager & Owner melihat seluruh pekerja
+  const visibleAttendanceLogs = useMemo(() => {
+    if (isManagerOrOwner || !currentUser) return attendanceLogs
+    return attendanceLogs.filter(
+      (rec) =>
+        rec.staff_id === currentUser.id ||
+        rec.staff_name.toLowerCase() === currentUser.full_name.toLowerCase()
+    )
+  }, [attendanceLogs, isManagerOrOwner, currentUser])
+
   const filteredAttendanceLogs = useMemo(() => {
     const q = attendanceSearch.trim().toLowerCase()
-    return attendanceLogs.filter((rec) => {
+    return visibleAttendanceLogs.filter((rec) => {
       if (attendanceDateFilter && rec.date_key !== attendanceDateFilter) return false
       if (!q) return true
       return (
@@ -1615,7 +1728,149 @@ export default function CafePosPage() {
         (rec.note || '').toLowerCase().includes(q)
       )
     })
-  }, [attendanceLogs, attendanceDateFilter, attendanceSearch])
+  }, [visibleAttendanceLogs, attendanceDateFilter, attendanceSearch])
+
+  // Rekap Absensi per Pekerja (Khusus Manager & Owner)
+  const attendanceRecapSummary = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        staffName: string
+        role: string
+        totalSessions: number
+        uniqueDays: Set<string>
+        totalMinutes: number
+        isCurrentlyActive: boolean
+      }
+    > = {}
+
+    for (const rec of attendanceLogs) {
+      if (recapStartDate && rec.date_key < recapStartDate) continue
+      if (recapEndDate && rec.date_key > recapEndDate) continue
+
+      const key = rec.staff_name.toLowerCase()
+      if (!map[key]) {
+        map[key] = {
+          staffName: rec.staff_name,
+          role: rec.role,
+          totalSessions: 0,
+          uniqueDays: new Set<string>(),
+          totalMinutes: 0,
+          isCurrentlyActive: false,
+        }
+      }
+      map[key].totalSessions += 1
+      map[key].uniqueDays.add(rec.date_key)
+      map[key].totalMinutes += getDurationMinutes(rec.clock_in, rec.clock_out)
+      if (rec.clock_out === null) {
+        map[key].isCurrentlyActive = true
+      }
+    }
+
+    return Object.values(map)
+      .map((item) => ({
+        staffName: item.staffName,
+        role: item.role,
+        totalSessions: item.totalSessions,
+        totalDays: item.uniqueDays.size,
+        totalMinutes: item.totalMinutes,
+        isCurrentlyActive: item.isCurrentlyActive,
+      }))
+      .sort((a, b) => b.totalMinutes - a.totalMinutes)
+  }, [attendanceLogs, recapStartDate, recapEndDate])
+
+  const handleCopyAttendanceRecap = async () => {
+    const periodText =
+      recapStartDate || recapEndDate
+        ? `${recapStartDate || 'Awal'} s/d ${recapEndDate || 'Sekarang'}`
+        : 'Semua Periode'
+    const lines = [
+      `*REKAP ABSENSI PEKERJA - ${settings.cafe_name}*`,
+      `Periode: ${periodText}`,
+      `------------------------------`,
+      ...attendanceRecapSummary.map(
+        (r, i) =>
+          `${i + 1}. ${r.staffName} (${r.role.toUpperCase()}): ${r.totalDays} hari (${r.totalSessions} shift) • Total ${formatMinutesLabel(r.totalMinutes)}`
+      ),
+    ]
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      setStatusMessage('Rekap absensi berhasil disalin ke clipboard (siap paste ke WhatsApp).')
+    } catch {
+      setStatusMessage('Gagal menyalin otomatis. Silakan gunakan tombol Export CSV.')
+    }
+  }
+
+  const handleExportAttendanceRecapCsv = () => {
+    const rows = [
+      ['Nama Pekerja', 'Role', 'Jumlah Hari Hadir', 'Total Sesi Shift', 'Total Durasi Kerja', 'Status Saat Ini'],
+      ...attendanceRecapSummary.map((r) => [
+        r.staffName,
+        r.role.toUpperCase(),
+        String(r.totalDays),
+        String(r.totalSessions),
+        formatMinutesLabel(r.totalMinutes),
+        r.isCurrentlyActive ? 'Sedang Bertugas' : 'Selesai',
+      ]),
+    ]
+    downloadCsvFile(`rekap-absensi-${toLocalDateKey(new Date())}.csv`, rows)
+  }
+
+  const handleExportMonthlyBalanceCsv = () => {
+    const rows = [
+      [
+        'Bulan',
+        'Jumlah Transaksi',
+        'Omzet Penjualan (Rp)',
+        'Total Belanja/Pengeluaran (Rp)',
+        'Arus Kas Bersih (Rp)',
+        'Estimasi HPP (Rp)',
+        'Laba Kotor HPP (Rp)',
+      ],
+      ...monthlyBalanceRows.map((m) => [
+        m.monthLabel,
+        String(m.orderCount),
+        String(m.grossSales),
+        String(m.totalPurchases),
+        String(m.netCashFlow),
+        String(m.totalHpp),
+        String(m.grossProfit),
+      ]),
+    ]
+    downloadCsvFile(`neraca-bulanan-${toLocalDateKey(new Date())}.csv`, rows)
+  }
+
+  // Navigasi Tab Berdasarkan Role
+  const availableNavTabs = useMemo(() => {
+    const baseTabs: { id: typeof activeTab; label: string }[] = [
+      { id: 'pos', label: 'Kasir (POS)' },
+      {
+        id: 'attendance',
+        label: isManagerOrOwner ? `Absensi & Rekap (${activeDutyLogs.length} aktif)` : 'Absensi Saya',
+      },
+      { id: 'members', label: `Member (${members.length})` },
+    ]
+
+    if (isManagerOrOwner) {
+      baseTabs.push(
+        { id: 'menu', label: 'Menu & Varian' },
+        { id: 'purchases', label: 'Pembelian' },
+        { id: 'report', label: 'Laporan, Neraca & Shift' }
+      )
+    }
+
+    if (isOwner) {
+      baseTabs.push(
+        {
+          id: 'events',
+          label: activeEvent ? `Event: ${activeEvent.name} (${activeEvent.discount_percent}%)` : 'Event (Owner)',
+        },
+        { id: 'theme', label: 'Tampilan & Struk (Owner)' }
+      )
+    }
+
+    return baseTabs
+  }, [isManagerOrOwner, isOwner, activeDutyLogs.length, members.length, activeEvent])
 
   const closeShiftModalNode = isCloseShiftModalOpen && activeShift ? (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 print:hidden">
@@ -1847,7 +2102,7 @@ export default function CafePosPage() {
           </p>
           <h1 className="text-2xl font-bold mt-1">Masuk dengan PIN Staf</h1>
           <p className="text-sm text-stone-400 mt-1">
-            Masukkan PIN untuk mengakses kasir, absensi, event promo, member, menu, dan laporan.
+            Masukkan PIN sesuai peran (Cashier, Manager, atau Owner).
           </p>
 
           <form onSubmit={handlePinLogin} className="mt-6 space-y-4">
@@ -1941,22 +2196,13 @@ export default function CafePosPage() {
         </div>
 
         <nav className="flex items-center gap-2 flex-wrap">
-          {[
-            { id: 'pos', label: 'Kasir (POS)' },
-            { id: 'attendance', label: `Absensi (${activeDutyLogs.length} aktif)` },
-            { id: 'events', label: activeEvent ? `Event: ${activeEvent.name} (${activeEvent.discount_percent}%)` : 'Event' },
-            { id: 'members', label: `Member (${members.length})` },
-            { id: 'menu', label: 'Menu & Varian' },
-            { id: 'purchases', label: 'Pembelian' },
-            { id: 'report', label: 'Laporan & Shift' },
-            { id: 'theme', label: 'Tampilan & Struk' },
-          ].map((tab) => {
+          {availableNavTabs.map((tab) => {
             const isSelected = activeTab === tab.id
             const isEventHighlight = tab.id === 'events' && activeEvent !== null
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                onClick={() => setActiveTab(tab.id)}
                 style={
                   isSelected
                     ? { backgroundColor: activeAccent, color: accentTextColor }
@@ -2018,13 +2264,15 @@ export default function CafePosPage() {
               — Diskon otomatis <strong style={{ color: activeAccent }}>{activeEvent.discount_percent}%</strong> berlaku untuk semua transaksi
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => handleSelectActiveEvent(null)}
-            className="text-xs underline text-stone-300 hover:text-white cursor-pointer"
-          >
-            Matikan Event
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => handleSelectActiveEvent(null)}
+              className="text-xs underline text-stone-300 hover:text-white cursor-pointer"
+            >
+              Matikan Event
+            </button>
+          )}
         </div>
       )}
 
@@ -2261,7 +2509,6 @@ export default function CafePosPage() {
                 Pesanan Aktif ({cart.reduce((s, i) => s + i.qty, 0)} item)
               </h2>
 
-              {/* Opsional: Pelanggan / Member & Label Open Bill */}
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 shrink-0">
                 <input
                   type="text"
@@ -2513,221 +2760,347 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB ABSENSI PEKERJA */}
+      {/* TAB ABSENSI PEKERJA + REKAP ABSENSI (MANAGER & OWNER) */}
       {activeTab === 'attendance' && (
-        <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
-          <div
-            style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
-          >
-            <div>
-              <h2 className="font-bold text-lg">Absen Masuk & Pulang</h2>
-              <p className="text-xs text-stone-400 mt-1">
-                Catat jam masuk dan jam pulang staf dengan durasi kerja otomatis.
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs text-stone-400 mb-1">Pilih Pekerja / Staf</label>
-              <select
-                value={targetAttendanceStaff?.id || ''}
-                onChange={(e) => setAttendanceStaffId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm text-stone-100"
-              >
-                {staffList.length > 0 ? (
-                  staffList.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.full_name} ({st.role.toUpperCase()})
-                    </option>
-                  ))
-                ) : (
-                  <option value={currentUser.id}>
-                    {currentUser.full_name} ({currentUser.role.toUpperCase()})
-                  </option>
-                )}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-stone-400 mb-1">Catatan Shift / Keterangan (Opsional)</label>
-              <input
-                type="text"
-                value={attendanceNoteInput}
-                onChange={(e) => setAttendanceNoteInput(e.target.value)}
-                placeholder="Misal: Shift Pagi / Opening / Backup"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
-              />
-            </div>
-
-            {openAttendanceForSelectedStaff ? (
-              <div className="bg-emerald-950/40 border border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
-                <p className="text-emerald-300 font-semibold">
-                  Sedang Bertugas sejak {formatTimeOnly(openAttendanceForSelectedStaff.clock_in)}
-                </p>
-                <p className="text-stone-400">
-                  Durasi berjalan: {formatWorkDuration(openAttendanceForSelectedStaff.clock_in, null)}
+        <div className="p-6 space-y-6 print:hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div
+              style={{ backgroundColor: activeCard }}
+              className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
+            >
+              <div>
+                <h2 className="font-bold text-lg">Absen Masuk & Pulang</h2>
+                <p className="text-xs text-stone-400 mt-1">
+                  {isManagerOrOwner
+                    ? 'Catat jam masuk/pulang untuk diri sendiri maupun staf lain.'
+                    : `Akun aktif: ${currentUser.full_name} (${currentUser.role.toUpperCase()}).`}
                 </p>
               </div>
-            ) : (
-              <div className="bg-black/40 border border-stone-800 rounded-xl p-3 text-xs text-stone-400">
-                Status saat ini: <span className="text-stone-200 font-semibold">Belum Absen Masuk</span>
-              </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(openAttendanceForSelectedStaff)}
-                onClick={handleAttendanceClockIn}
-                style={{ backgroundColor: activeAccent, color: accentTextColor }}
-                className="py-2.5 px-3 rounded-xl font-bold text-xs disabled:opacity-40 cursor-pointer"
-              >
-                Absen Masuk
-              </button>
-              <button
-                type="button"
-                disabled={!openAttendanceForSelectedStaff}
-                onClick={() => handleAttendanceClockOut(openAttendanceForSelectedStaff)}
-                className="py-2.5 px-3 rounded-xl font-bold text-xs bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/80 disabled:opacity-40 cursor-pointer"
-              >
-                Absen Pulang
-              </button>
+              {isManagerOrOwner && (
+                <div>
+                  <label className="block text-xs text-stone-400 mb-1">Pilih Pekerja / Staf</label>
+                  <select
+                    value={targetAttendanceStaff?.id || ''}
+                    onChange={(e) => setAttendanceStaffId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm text-stone-100"
+                  >
+                    {staffList.length > 0 ? (
+                      staffList.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.full_name} ({st.role.toUpperCase()})
+                        </option>
+                      ))
+                    ) : (
+                      <option value={currentUser.id}>
+                        {currentUser.full_name} ({currentUser.role.toUpperCase()})
+                      </option>
+                    )}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs text-stone-400 mb-1">Catatan Shift / Keterangan (Opsional)</label>
+                <input
+                  type="text"
+                  value={attendanceNoteInput}
+                  onChange={(e) => setAttendanceNoteInput(e.target.value)}
+                  placeholder="Misal: Shift Pagi / Opening / Backup"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                />
+              </div>
+
+              {openAttendanceForSelectedStaff ? (
+                <div className="bg-emerald-950/40 border border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
+                  <p className="text-emerald-300 font-semibold">
+                    Sedang Bertugas sejak {formatTimeOnly(openAttendanceForSelectedStaff.clock_in)}
+                  </p>
+                  <p className="text-stone-400">
+                    Durasi berjalan: {formatWorkDuration(openAttendanceForSelectedStaff.clock_in, null)}
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-black/40 border border-stone-800 rounded-xl p-3 text-xs text-stone-400">
+                  Status saat ini: <span className="text-stone-200 font-semibold">Belum Absen Masuk</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(openAttendanceForSelectedStaff)}
+                  onClick={handleAttendanceClockIn}
+                  style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                  className="py-2.5 px-3 rounded-xl font-bold text-xs disabled:opacity-40 cursor-pointer"
+                >
+                  Absen Masuk
+                </button>
+                <button
+                  type="button"
+                  disabled={!openAttendanceForSelectedStaff}
+                  onClick={() => handleAttendanceClockOut(openAttendanceForSelectedStaff)}
+                  className="py-2.5 px-3 rounded-xl font-bold text-xs bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-700/80 disabled:opacity-40 cursor-pointer"
+                >
+                  Absen Pulang
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{ backgroundColor: activeCard }}
+              className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-lg">
+                    {isManagerOrOwner
+                      ? `Log Absensi Semua Pekerja (${filteredAttendanceLogs.length})`
+                      : `Riwayat Absensi Saya (${filteredAttendanceLogs.length})`}
+                  </h2>
+                  {isManagerOrOwner && (
+                    <p className="text-xs text-stone-400">
+                      Sedang bertugas: <span className="text-emerald-400 font-semibold">{activeDutyLogs.length} orang</span>
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={attendanceDateFilter}
+                    onChange={(e) => setAttendanceDateFilter(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                  />
+                  {todayKey && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttendanceDateFilter((prev) => (prev === todayKey ? '' : todayKey))
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        attendanceDateFilter === todayKey
+                          ? 'bg-stone-100 text-stone-950 border-stone-100'
+                          : 'bg-black/40 text-stone-300 border-stone-700'
+                      }`}
+                    >
+                      Hari Ini
+                    </button>
+                  )}
+                  {isManagerOrOwner && (
+                    <input
+                      type="text"
+                      value={attendanceSearch}
+                      onChange={(e) => setAttendanceSearch(e.target.value)}
+                      placeholder="Cari nama pekerja..."
+                      className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-44"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                    <tr>
+                      <th className="py-2">Pekerja</th>
+                      <th className="py-2">Tanggal</th>
+                      <th className="py-2">Masuk</th>
+                      <th className="py-2">Pulang</th>
+                      <th className="py-2">Durasi</th>
+                      <th className="py-2 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-800/70 text-xs">
+                    {filteredAttendanceLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-stone-500">
+                          Belum ada catatan absensi pada filter yang dipilih.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredAttendanceLogs.map((rec) => {
+                        const isOnDuty = rec.clock_out === null
+                        return (
+                          <tr key={rec.id}>
+                            <td className="py-2.5">
+                              <p className="font-semibold text-stone-100">{rec.staff_name}</p>
+                              <p className="text-[11px] text-stone-400 uppercase">
+                                {rec.role}
+                                {rec.note ? ` • ${rec.note}` : ''}
+                              </p>
+                            </td>
+                            <td className="py-2.5 text-stone-300">{rec.date_key}</td>
+                            <td className="py-2.5 font-mono text-emerald-300">
+                              {formatTimeOnly(rec.clock_in)}
+                            </td>
+                            <td className="py-2.5 font-mono">
+                              {rec.clock_out ? (
+                                <span className="text-stone-300">{formatTimeOnly(rec.clock_out)}</span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-semibold">
+                                  Bertugas
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-stone-200 font-medium">
+                              {formatWorkDuration(rec.clock_in, rec.clock_out)}
+                            </td>
+                            <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                              {isOnDuty && (isManagerOrOwner || rec.staff_id === currentUser.id) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAttendanceClockOut(rec)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-700 font-semibold cursor-pointer"
+                                >
+                                  Pulangkan
+                                </button>
+                              )}
+                              {isManagerOrOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAttendance(rec)}
+                                  className="px-2 py-1 rounded-lg text-stone-400 hover:text-rose-400 cursor-pointer"
+                                >
+                                  Hapus
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div
-            style={{ backgroundColor: activeCard }}
-            className="lg:col-span-2 border border-stone-800 rounded-2xl p-5 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-bold text-lg">
-                  Riwayat Absensi ({filteredAttendanceLogs.length})
-                </h2>
-                <p className="text-xs text-stone-400">
-                  Sedang bertugas: <span className="text-emerald-400 font-semibold">{activeDutyLogs.length} orang</span>
-                </p>
-              </div>
+          {/* Panel Rekap Absensi Pekerja (Khusus Manager & Owner) */}
+          {isManagerOrOwner && (
+            <div
+              style={{ backgroundColor: activeCard }}
+              className="border border-stone-800 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-lg">Rekap Absensi & Total Jam Kerja Pekerja</h2>
+                  <p className="text-xs text-stone-400">
+                    Akumulasi hari hadir, jumlah shift, dan total durasi kerja per pekerja untuk kebutuhan evaluasi & penggajian.
+                  </p>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
-                  value={attendanceDateFilter}
-                  onChange={(e) => setAttendanceDateFilter(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
-                />
-                {todayKey && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={recapStartDate}
+                    onChange={(e) => setRecapStartDate(e.target.value)}
+                    title="Dari Tanggal"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                  />
+                  <span className="text-xs text-stone-500">s/d</span>
+                  <input
+                    type="date"
+                    value={recapEndDate}
+                    onChange={(e) => setRecapEndDate(e.target.value)}
+                    title="Sampai Tanggal"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-100"
+                  />
+                  {(recapStartDate || recapEndDate) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecapStartDate('')
+                        setRecapEndDate('')
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs text-stone-300 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() =>
-                      setAttendanceDateFilter((prev) => (prev === todayKey ? '' : todayKey))
-                    }
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                      attendanceDateFilter === todayKey
-                        ? 'bg-stone-100 text-stone-950 border-stone-100'
-                        : 'bg-black/40 text-stone-300 border-stone-700'
-                    }`}
+                    onClick={handleCopyAttendanceRecap}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-700 text-xs font-semibold cursor-pointer"
                   >
-                    Hari Ini
+                    Salin Rekap WA
                   </button>
-                )}
-                <input
-                  type="text"
-                  value={attendanceSearch}
-                  onChange={(e) => setAttendanceSearch(e.target.value)}
-                  placeholder="Cari nama pekerja..."
-                  className="px-3 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-xs w-44"
-                />
+                  <button
+                    type="button"
+                    onClick={handleExportAttendanceRecapCsv}
+                    style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Export CSV
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-800 text-stone-400 text-xs">
-                  <tr>
-                    <th className="py-2">Pekerja</th>
-                    <th className="py-2">Tanggal</th>
-                    <th className="py-2">Masuk</th>
-                    <th className="py-2">Pulang</th>
-                    <th className="py-2">Durasi</th>
-                    <th className="py-2 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-800/70 text-xs">
-                  {filteredAttendanceLogs.length === 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-stone-800 text-stone-400 text-xs">
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-stone-500">
-                        Belum ada catatan absensi pada filter yang dipilih.
-                      </td>
+                      <th className="py-2">Nama Pekerja</th>
+                      <th className="py-2">Role</th>
+                      <th className="py-2 text-right">Hari Hadir</th>
+                      <th className="py-2 text-right">Total Sesi</th>
+                      <th className="py-2 text-right">Total Jam Kerja</th>
+                      <th className="py-2 text-right">Status</th>
                     </tr>
-                  ) : (
-                    filteredAttendanceLogs.map((rec) => {
-                      const isOnDuty = rec.clock_out === null
-                      return (
-                        <tr key={rec.id}>
-                          <td className="py-2.5">
-                            <p className="font-semibold text-stone-100">{rec.staff_name}</p>
-                            <p className="text-[11px] text-stone-400 uppercase">
-                              {rec.role}
-                              {rec.note ? ` • ${rec.note}` : ''}
-                            </p>
+                  </thead>
+                  <tbody className="divide-y divide-stone-800/70 text-xs">
+                    {attendanceRecapSummary.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-5 text-center text-stone-500">
+                          Belum ada data rekap absensi pada rentang tanggal yang dipilih.
+                        </td>
+                      </tr>
+                    ) : (
+                      attendanceRecapSummary.map((item) => (
+                        <tr key={item.staffName}>
+                          <td className="py-2.5 font-semibold text-stone-100">{item.staffName}</td>
+                          <td className="py-2.5 uppercase text-stone-400">{item.role}</td>
+                          <td className="py-2.5 text-right font-semibold text-stone-200">
+                            {item.totalDays} hari
                           </td>
-                          <td className="py-2.5 text-stone-300">{rec.date_key}</td>
-                          <td className="py-2.5 font-mono text-emerald-300">
-                            {formatTimeOnly(rec.clock_in)}
+                          <td className="py-2.5 text-right text-stone-300">{item.totalSessions}x</td>
+                          <td
+                            style={{ color: activeAccent }}
+                            className="py-2.5 text-right font-mono font-bold"
+                          >
+                            {formatMinutesLabel(item.totalMinutes)}
                           </td>
-                          <td className="py-2.5 font-mono">
-                            {rec.clock_out ? (
-                              <span className="text-stone-300">{formatTimeOnly(rec.clock_out)}</span>
-                            ) : (
+                          <td className="py-2.5 text-right">
+                            {item.isCurrentlyActive ? (
                               <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-semibold">
-                                Bertugas
+                                Sedang Bertugas
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-400 border border-stone-700 text-[10px]">
+                                Off / Selesai
                               </span>
                             )}
                           </td>
-                          <td className="py-2.5 text-stone-200 font-medium">
-                            {formatWorkDuration(rec.clock_in, rec.clock_out)}
-                          </td>
-                          <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                            {isOnDuty && (
-                              <button
-                                type="button"
-                                onClick={() => handleAttendanceClockOut(rec)}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border border-emerald-700 font-semibold cursor-pointer"
-                              >
-                                Pulangkan
-                              </button>
-                            )}
-                            {canManageMenu && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAttendance(rec)}
-                                className="px-2 py-1 rounded-lg text-stone-400 hover:text-rose-400 cursor-pointer"
-                              >
-                                Hapus
-                              </button>
-                            )}
-                          </td>
                         </tr>
-                      )
-                    })
-                  )}
-                </tbody>
-              </table>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* TAB 2: MENU EVENT & PROMO OTOMATIS */}
-      {activeTab === 'events' && (
+      {/* TAB EVENT & PROMO OTOMATIS (KHUSUS OWNER) */}
+      {activeTab === 'events' && isOwner && (
         <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
           <form
             onSubmit={handleCreateEvent}
             style={{ backgroundColor: activeCard }}
             className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
           >
-            <h2 className="font-bold text-lg">Buat Event Baru</h2>
+            <h2 className="font-bold text-lg">Buat Event Baru (Owner)</h2>
             <p className="text-xs text-stone-400">
               Saat event dipilih aktif, seluruh transaksi di kasir otomatis mendapat diskon sesuai persen event tersebut.
             </p>
@@ -2834,15 +3207,13 @@ export default function CafePosPage() {
                         {isRunning ? 'Sedang Aktif (Klik Matikan)' : 'Aktifkan Event Ini'}
                       </button>
 
-                      {canManageMenu && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteEvent(ev)}
-                          className="text-xs text-stone-500 hover:text-rose-400 cursor-pointer"
-                        >
-                          Hapus
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEvent(ev)}
+                        className="text-xs text-stone-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        Hapus
+                      </button>
                     </div>
                   </div>
                 )
@@ -2889,72 +3260,74 @@ export default function CafePosPage() {
               </button>
             </form>
 
-            <div
-              style={{ backgroundColor: activeCard }}
-              className="border border-stone-800 rounded-2xl p-5 space-y-3"
-            >
-              <h2 className="font-bold text-base">Pengaturan Promo Pembelian ke-N</h2>
-              <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={memberPromo.enabled}
-                  onChange={(e) =>
-                    setMemberPromo((prev) => ({ ...prev, enabled: e.target.checked }))
-                  }
-                />
-                Aktifkan notifikasi reward member
-              </label>
-              <div>
-                <label className="block text-xs text-stone-400 mb-1">
-                  Target Kelipatan Pembelian (contoh: 10)
+            {isManagerOrOwner && (
+              <div
+                style={{ backgroundColor: activeCard }}
+                className="border border-stone-800 rounded-2xl p-5 space-y-3"
+              >
+                <h2 className="font-bold text-base">Pengaturan Promo Pembelian ke-N</h2>
+                <label className="flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={memberPromo.enabled}
+                    onChange={(e) =>
+                      setMemberPromo((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                  />
+                  Aktifkan notifikasi reward member
                 </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={memberPromo.targetCount}
-                  onChange={(e) =>
-                    setMemberPromo((prev) => ({
-                      ...prev,
-                      targetCount: Math.max(1, Number(e.target.value) || 10),
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-xs text-stone-400 mb-1">Diskon (%)</label>
+                  <label className="block text-xs text-stone-400 mb-1">
+                    Target Kelipatan Pembelian (contoh: 10)
+                  </label>
                   <input
                     type="number"
-                    min={0}
-                    max={100}
-                    value={memberPromo.discountPercent}
+                    min={1}
+                    value={memberPromo.targetCount}
                     onChange={(e) =>
                       setMemberPromo((prev) => ({
                         ...prev,
-                        discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                        targetCount: Math.max(1, Number(e.target.value) || 10),
                       }))
                     }
                     className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs text-stone-400 mb-1">Atau Nominal (Rp)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousandsInput(memberPromo.discountNominal)}
-                    onChange={(e) =>
-                      setMemberPromo((prev) => ({
-                        ...prev,
-                        discountNominal: parseThousandsInput(e.target.value),
-                      }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-stone-400 mb-1">Diskon (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={memberPromo.discountPercent}
+                      onChange={(e) =>
+                        setMemberPromo((prev) => ({
+                          ...prev,
+                          discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-stone-400 mb-1">Atau Nominal (Rp)</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousandsInput(memberPromo.discountNominal)}
+                      onChange={(e) =>
+                        setMemberPromo((prev) => ({
+                          ...prev,
+                          discountNominal: parseThousandsInput(e.target.value),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div
@@ -3033,8 +3406,8 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 3: MENU & VARIAN */}
-      {activeTab === 'menu' && (
+      {/* TAB MENU & VARIAN (MANAGER & OWNER) */}
+      {activeTab === 'menu' && isManagerOrOwner && (
         <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
           <form
             onSubmit={handleAddProduct}
@@ -3042,21 +3415,15 @@ export default function CafePosPage() {
             className="border border-stone-800 rounded-2xl p-5 space-y-4 h-fit"
           >
             <h2 className="font-bold text-lg">Tambah Menu & Varian</h2>
-            {!canManageMenu && (
-              <p className="text-xs text-amber-400">
-                Mode lihat saja: ubah/tambah menu disarankan memakai akun Manager atau Owner.
-              </p>
-            )}
             <div>
               <label className="block text-xs text-stone-400 mb-1">Nama Menu</label>
               <input
                 type="text"
                 required
-                disabled={!canManageMenu}
                 value={newProdName}
                 onChange={(e) => setNewProdName(e.target.value)}
                 placeholder="Contoh: Manual Brew"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm disabled:opacity-50"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -3064,10 +3431,9 @@ export default function CafePosPage() {
                 <label className="block text-xs text-stone-400 mb-1">Kategori</label>
                 <input
                   type="text"
-                  disabled={!canManageMenu}
                   value={newProdCategory}
                   onChange={(e) => setNewProdCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm disabled:opacity-50"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
                 />
               </div>
               <div>
@@ -3075,11 +3441,10 @@ export default function CafePosPage() {
                 <input
                   type="text"
                   inputMode="numeric"
-                  disabled={!canManageMenu}
                   value={newProdPrice}
                   onChange={(e) => setNewProdPrice(formatThousandsInput(e.target.value))}
                   placeholder="0 (opsional)"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right disabled:opacity-50"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
                 />
               </div>
             </div>
@@ -3087,11 +3452,10 @@ export default function CafePosPage() {
               <label className="block text-xs text-stone-400 mb-1">Varian / Beans (pisah dengan /)</label>
               <input
                 type="text"
-                disabled={!canManageMenu}
                 value={newProdVariants}
                 onChange={(e) => setNewProdVariants(e.target.value)}
                 placeholder="Gayo / Kintamani"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm disabled:opacity-50"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
               />
             </div>
             <div>
@@ -3099,18 +3463,16 @@ export default function CafePosPage() {
               <input
                 type="text"
                 inputMode="numeric"
-                disabled={!canManageMenu}
                 value={newProdHpp}
                 onChange={(e) => setNewProdHpp(formatThousandsInput(e.target.value))}
                 placeholder="0 (isi nanti)"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right disabled:opacity-50"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
               />
             </div>
             <button
               type="submit"
-              disabled={!canManageMenu}
               style={{ backgroundColor: activeAccent, color: accentTextColor }}
-              className="w-full py-2.5 rounded-xl disabled:opacity-40 font-semibold text-sm cursor-pointer"
+              className="w-full py-2.5 rounded-xl font-semibold text-sm cursor-pointer"
             >
               Simpan Menu Baru
             </button>
@@ -3160,10 +3522,9 @@ export default function CafePosPage() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <input
                           type="text"
-                          disabled={!canManageMenu}
                           defaultValue={prod.name}
                           onBlur={(e) => handleUpdateName(prod, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-sm font-semibold text-stone-100 w-52 focus:outline-none disabled:opacity-50"
+                          className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-sm font-semibold text-stone-100 w-52 focus:outline-none"
                         />
                         <span className="text-[11px] px-2 py-0.5 rounded bg-black/50 text-stone-400 border border-stone-800">
                           {prod.category}
@@ -3176,14 +3537,13 @@ export default function CafePosPage() {
                           <input
                             type="text"
                             inputMode="numeric"
-                            disabled={!canManageMenu}
                             defaultValue={formatThousandsInput(prod.selling_price || 0)}
                             onChange={(e) => {
                               e.target.value = formatThousandsInput(e.target.value)
                             }}
                             onBlur={(e) => handleUpdateSellingPrice(prod, e.target.value)}
                             style={{ color: activeAccent }}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono font-semibold w-28 text-right disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono font-semibold w-28 text-right"
                           />
                         </div>
 
@@ -3192,13 +3552,12 @@ export default function CafePosPage() {
                           <input
                             type="text"
                             inputMode="numeric"
-                            disabled={!canManageMenu}
                             defaultValue={formatThousandsInput(prod.hpp || 0)}
                             onChange={(e) => {
                               e.target.value = formatThousandsInput(e.target.value)
                             }}
                             onBlur={(e) => handleUpdateHpp(prod, e.target.value)}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono text-stone-200 w-24 text-right disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono text-stone-200 w-24 text-right"
                           />
                         </div>
 
@@ -3206,7 +3565,6 @@ export default function CafePosPage() {
                           <span className="text-xs text-stone-400">Varian:</span>
                           <input
                             type="text"
-                            disabled={!canManageMenu}
                             defaultValue={prod.variant_info || ''}
                             placeholder="Gayo / Kintamani"
                             onBlur={(e) => {
@@ -3214,7 +3572,7 @@ export default function CafePosPage() {
                                 handleUpdateVariantInfo(prod, e.target.value)
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 flex-1 disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 flex-1"
                           />
                         </div>
                       </div>
@@ -3222,9 +3580,8 @@ export default function CafePosPage() {
 
                     <button
                       type="button"
-                      disabled={!canManageMenu}
                       onClick={() => handleToggleProductAvailable(prod)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                         prod.is_available
                           ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                           : 'bg-stone-800 text-stone-400 border border-stone-700'
@@ -3240,8 +3597,8 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 4: PENCATATAN PEMBELIAN */}
-      {activeTab === 'purchases' && (
+      {/* TAB PENCATATAN PEMBELIAN (MANAGER & OWNER) */}
+      {activeTab === 'purchases' && isManagerOrOwner && (
         <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
           <form
             onSubmit={handleAddPurchase}
@@ -3362,16 +3719,98 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 5: LAPORAN + DATA SHIFT + RINCIAN ITEM PER PESANAN */}
-      {activeTab === 'report' && (
+      {/* TAB LAPORAN, NERACA BULANAN & DATA SHIFT (MANAGER & OWNER) */}
+      {activeTab === 'report' && isManagerOrOwner && (
         <div className="p-6 space-y-6 print:hidden">
+          {/* NERACA LAPORAN BULANAN */}
+          <div
+            style={{ backgroundColor: activeCard }}
+            className="border border-stone-800 rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-lg">Neraca Laporan Bulanan</h2>
+                <p className="text-xs text-stone-400">
+                  Perbandingan omzet penjualan, pengeluaran belanja, arus kas bersih, dan laba kotor HPP tiap bulan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleExportMonthlyBalanceCsv}
+                style={{ backgroundColor: activeAccent, color: accentTextColor }}
+                className="px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer"
+              >
+                Export CSV Neraca
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <tr>
+                    <th className="py-2">Bulan</th>
+                    <th className="py-2 text-right">Transaksi</th>
+                    <th className="py-2 text-right">Omzet Penjualan</th>
+                    <th className="py-2 text-right">Total Belanja</th>
+                    <th className="py-2 text-right">Arus Kas Bersih</th>
+                    <th className="py-2 text-right">Estimasi HPP</th>
+                    <th className="py-2 text-right">Laba Kotor (HPP)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-800/70 text-xs">
+                  {monthlyBalanceRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-stone-500">
+                        Belum ada data transaksi atau belanja untuk menyusun neraca bulanan.
+                      </td>
+                    </tr>
+                  ) : (
+                    monthlyBalanceRows.map((row) => (
+                      <tr key={row.monthKey}>
+                        <td className="py-2.5 font-semibold text-stone-100">{row.monthLabel}</td>
+                        <td className="py-2.5 text-right text-stone-300">{row.orderCount}x</td>
+                        <td
+                          style={{ color: activeAccent }}
+                          className="py-2.5 text-right font-mono font-semibold"
+                        >
+                          {formatRupiah(row.grossSales)}
+                        </td>
+                        <td className="py-2.5 text-right font-mono text-rose-400">
+                          {formatRupiah(row.totalPurchases)}
+                        </td>
+                        <td
+                          className={`py-2.5 text-right font-mono font-bold ${
+                            row.netCashFlow >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatRupiah(row.netCashFlow)}
+                        </td>
+                        <td className="py-2.5 text-right font-mono text-stone-300">
+                          {formatRupiah(row.totalHpp)}
+                        </td>
+                        <td
+                          className={`py-2.5 text-right font-mono font-semibold ${
+                            row.grossProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {formatRupiah(row.grossProfit)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Filter Periode Detail */}
           <div
             style={{ backgroundColor: activeCard }}
             className="border border-stone-800 rounded-2xl p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-bold text-base">Filter Periode Laporan</h2>
+                <h2 className="font-bold text-base">Filter Detail Transaksi & Shift</h2>
                 <p className="text-xs text-stone-400">
                   Menampilkan data:{' '}
                   <span style={{ color: activeAccent }} className="font-semibold">
@@ -3473,7 +3912,7 @@ export default function CafePosPage() {
             </div>
           </div>
 
-          {/* Riwayat Data Shift Kasir (Langsung Terlihat di Aplikasi) */}
+          {/* Riwayat Data Shift Kasir */}
           <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -3663,8 +4102,8 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 6: CUSTOM TAMPILAN, WARNA, LOGO & BENTUK STRUK */}
-      {activeTab === 'theme' && (
+      {/* TAB CUSTOM TAMPILAN, WARNA, LOGO & BENTUK STRUK (KHUSUS OWNER) */}
+      {activeTab === 'theme' && isOwner && (
         <div className="p-6 max-w-3xl mx-auto w-full print:hidden">
           <form
             onSubmit={handleSaveThemeSettings}
@@ -3672,7 +4111,7 @@ export default function CafePosPage() {
             className="border border-stone-800 rounded-2xl p-6 space-y-6"
           >
             <div>
-              <h2 className="font-bold text-lg">Kustomisasi Brand, Logo, Warna UI & Struk</h2>
+              <h2 className="font-bold text-lg">Kustomisasi Brand, Logo, Warna UI & Struk (Owner)</h2>
               <p className="text-xs text-stone-400 mt-1">
                 Atur identitas café, palet warna aplikasi, serta ukuran dan teks cetakan struk kasir.
               </p>
