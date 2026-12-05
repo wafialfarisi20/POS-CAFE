@@ -36,7 +36,9 @@ type Shift = {
   staff_name: string
   shift_label: string | null
   opening_cash: number
+  closing_cash?: number | null
   clock_in: string
+  clock_out?: string | null
   status: 'open' | 'closed'
 }
 
@@ -212,6 +214,19 @@ const formatRupiah = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(amount || 0)
 
+// Helper format input angka ribuan bertitik (contoh: "197987" -> "197.987")
+const formatThousandsInput = (raw: string | number): string => {
+  const digits = String(raw ?? '').replace(/\D/g, '')
+  if (!digits) return ''
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+// Helper parsing angka ribuan bertitik menjadi number murni ("197.987" -> 197987)
+const parseThousandsInput = (formatted: string): number => {
+  const digits = String(formatted ?? '').replace(/\D/g, '')
+  return digits ? Number(digits) : 0
+}
+
 const formatDateTime = (isoString: string) => {
   const date = new Date(isoString)
   if (Number.isNaN(date.getTime())) return isoString
@@ -237,7 +252,7 @@ const toLocalDateKey = (date: Date) => {
   return `${y}-${m}-${d}`
 }
 
-const formatWorkDuration = (startIso: string, endIso: string | null) => {
+const formatWorkDuration = (startIso: string, endIso: string | null | undefined) => {
   const start = new Date(startIso).getTime()
   const end = endIso ? new Date(endIso).getTime() : Date.now()
   if (Number.isNaN(start) || Number.isNaN(end) || end < start) return '-'
@@ -357,8 +372,11 @@ export default function CafePosPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
   const [posMenuSearch, setPosMenuSearch] = useState<string>('')
   const [activeShift, setActiveShift] = useState<Shift | null>(null)
-  const [openingCashInput, setOpeningCashInput] = useState('100000')
+  const [allShifts, setAllShifts] = useState<Shift[]>([])
+  const [openingCashInput, setOpeningCashInput] = useState('100.000')
   const [shiftLabelInput, setShiftLabelInput] = useState('Shift Reguler')
+  const [isCloseShiftModalOpen, setIsCloseShiftModalOpen] = useState(false)
+  const [closingCashInput, setClosingCashInput] = useState('')
 
   // State Branding, Custom UI & Struk
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
@@ -489,7 +507,7 @@ export default function CafePosPage() {
 
   useEffect(() => {
     if (currentUser) {
-      setAttendanceStaffId((prev) => prev || currentUser.id)
+      setAttendanceStaffId(currentUser.id)
     }
   }, [currentUser])
 
@@ -517,7 +535,8 @@ export default function CafePosPage() {
   const loadInitialData = async () => {
     const [
       prodRes,
-      shiftRes,
+      openShiftRes,
+      allShiftsRes,
       orderRes,
       orderItemsRes,
       purchRes,
@@ -529,6 +548,7 @@ export default function CafePosPage() {
     ] = await Promise.all([
       supabase.from('products').select('*').order('name'),
       supabase.from('shifts').select('*').eq('status', 'open').order('clock_in', { ascending: false }).limit(1),
+      supabase.from('shifts').select('*').order('clock_in', { ascending: false }).limit(200),
       supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(500),
       supabase.from('order_items').select('id, order_id, product_name, qty, unit_price, line_total, notes').limit(2000),
       supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
@@ -540,8 +560,12 @@ export default function CafePosPage() {
     ])
 
     if (prodRes.data) setProducts(prodRes.data)
-    if (shiftRes.data && shiftRes.data.length > 0) setActiveShift(shiftRes.data[0])
+    if (openShiftRes.data && openShiftRes.data.length > 0) setActiveShift(openShiftRes.data[0])
     else setActiveShift(null)
+
+    if (!allShiftsRes.error && allShiftsRes.data) {
+      setAllShifts(allShiftsRes.data)
+    }
 
     if (orderRes.data) setOrders(orderRes.data)
 
@@ -562,6 +586,19 @@ export default function CafePosPage() {
     if (!staffRes.error && staffRes.data) {
       setStaffList(staffRes.data)
     }
+
+    // Sinkronisasi data absen antara Supabase & localStorage agar tidak pernah hilang saat pindah akun
+    let localAtt: AttendanceRecord[] = []
+    try {
+      const rawLocal = localStorage.getItem('pos_cafe_attendance')
+      if (rawLocal) {
+        const parsed = JSON.parse(rawLocal)
+        if (Array.isArray(parsed)) localAtt = parsed
+      }
+    } catch {
+      // Abaikan
+    }
+
     if (!attRes.error && attRes.data) {
       const mappedAtt: AttendanceRecord[] = attRes.data.map((row: Record<string, unknown>) => ({
         id: String(row.id),
@@ -575,7 +612,11 @@ export default function CafePosPage() {
           ? String(row.date_key)
           : toLocalDateKey(new Date(String(row.clock_in || Date.now()))),
       }))
-      setAttendanceLogs(mappedAtt)
+      // Gabungkan jika ada record lokal yang belum tersinkron ke server
+      const localOnly = localAtt.filter((l) => l.id.startsWith('att-'))
+      setAttendanceLogs([...localOnly, ...mappedAtt])
+    } else if (localAtt.length > 0) {
+      setAttendanceLogs(localAtt)
     }
 
     const loadedEvents: CafeEvent[] = eventRes.data || []
@@ -651,7 +692,15 @@ export default function CafePosPage() {
       .single()
 
     const savedRec: AttendanceRecord = !error && data ? { ...newRec, id: String(data.id || newRec.id) } : newRec
-    setAttendanceLogs((prev) => [savedRec, ...prev])
+    setAttendanceLogs((prev) => {
+      const next = [savedRec, ...prev]
+      try {
+        localStorage.setItem('pos_cafe_attendance', JSON.stringify(next))
+      } catch {
+        // Abaikan
+      }
+      return next
+    })
     setAttendanceNoteInput('')
     setStatusMessage(`Absen masuk tercatat untuk ${newRec.staff_name} (${formatTimeOnly(newRec.clock_in)}).`)
   }
@@ -668,11 +717,17 @@ export default function CafePosPage() {
         ? `${target.note} • ${attendanceNoteInput.trim()}`
         : target.note
 
-    setAttendanceLogs((prev) =>
-      prev.map((row) =>
+    setAttendanceLogs((prev) => {
+      const next = prev.map((row) =>
         row.id === target.id ? { ...row, clock_out: nowIso, note: updatedNote } : row
       )
-    )
+      try {
+        localStorage.setItem('pos_cafe_attendance', JSON.stringify(next))
+      } catch {
+        // Abaikan
+      }
+      return next
+    })
 
     if (!target.id.startsWith('att-')) {
       await supabase
@@ -686,7 +741,15 @@ export default function CafePosPage() {
   }
 
   const handleDeleteAttendance = async (record: AttendanceRecord) => {
-    setAttendanceLogs((prev) => prev.filter((row) => row.id !== record.id))
+    setAttendanceLogs((prev) => {
+      const next = prev.filter((row) => row.id !== record.id)
+      try {
+        localStorage.setItem('pos_cafe_attendance', JSON.stringify(next))
+      } catch {
+        // Abaikan
+      }
+      return next
+    })
     if (!record.id.startsWith('att-')) {
       await supabase.from('attendance_logs').delete().eq('id', record.id)
     }
@@ -982,7 +1045,7 @@ export default function CafePosPage() {
         staff_id: currentUser.id,
         staff_name: currentUser.full_name,
         shift_label: shiftLabelInput || 'Shift',
-        opening_cash: Number(openingCashInput) || 0,
+        opening_cash: parseThousandsInput(openingCashInput),
         status: 'open',
       })
       .select()
@@ -990,27 +1053,46 @@ export default function CafePosPage() {
 
     if (!error && data) {
       setActiveShift(data)
+      setAllShifts((prev) => [data, ...prev])
       setStatusMessage(`Shift dibuka oleh ${currentUser.full_name}.`)
     }
   }
 
-  const handleCloseShift = async () => {
+  const handleOpenCloseShiftModal = () => {
     if (!activeShift) return
-    const closingInput = window.prompt('Masukkan total uang kas aktual di laci saat tutup shift (Rp):', '0')
-    if (closingInput === null) return
+    setClosingCashInput(formatThousandsInput(activeShift.opening_cash || 0))
+    setIsCloseShiftModalOpen(true)
+  }
+
+  const handleConfirmCloseShift = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activeShift) return
+
+    const closingAmount = parseThousandsInput(closingCashInput)
+    const closedAt = new Date().toISOString()
 
     const { error } = await supabase
       .from('shifts')
       .update({
         status: 'closed',
-        clock_out: new Date().toISOString(),
-        closing_cash: Number(closingInput) || 0,
+        clock_out: closedAt,
+        closing_cash: closingAmount,
       })
       .eq('id', activeShift.id)
 
     if (!error) {
+      const closedShiftId = activeShift.id
+      setAllShifts((prev) =>
+        prev.map((s) =>
+          s.id === closedShiftId
+            ? { ...s, status: 'closed', clock_out: closedAt, closing_cash: closingAmount }
+            : s
+        )
+      )
       setActiveShift(null)
-      setStatusMessage('Shift berhasil ditutup.')
+      setIsCloseShiftModalOpen(false)
+      setClosingCashInput('')
+      setStatusMessage(`Shift ditutup dengan kas akhir ${formatRupiah(closingAmount)}.`)
     }
   }
 
@@ -1060,7 +1142,7 @@ export default function CafePosPage() {
   }
 
   const updateCartUnitPrice = (lineId: string, rawPrice: string) => {
-    const parsedPrice = Math.max(0, Number(rawPrice) || 0)
+    const parsedPrice = parseThousandsInput(rawPrice)
     setCart((prev) =>
       prev.map((item) =>
         item.lineId === lineId ? { ...item, unitPrice: parsedPrice } : item
@@ -1177,7 +1259,7 @@ export default function CafePosPage() {
   const discountPercent = Math.min(100, Math.max(0, Number(discountPercentInput) || 0))
   const discountAmount = Math.round((subtotal * discountPercent) / 100)
   const grandTotal = Math.max(0, subtotal - discountAmount)
-  const amountPaid = paymentMethod === 'cash' ? Number(amountPaidInput) || 0 : grandTotal
+  const amountPaid = paymentMethod === 'cash' ? parseThousandsInput(amountPaidInput) : grandTotal
   const changeAmount = paymentMethod === 'cash' ? Math.max(0, amountPaid - grandTotal) : 0
 
   const handleCheckout = async () => {
@@ -1349,8 +1431,8 @@ export default function CafePosPage() {
       name: newProdName.trim(),
       category: newProdCategory.trim() || 'Coffee',
       variant_info: newProdVariants.trim() || 'Regular',
-      hpp: Number(newProdHpp) || 0,
-      selling_price: Number(newProdPrice) || 0,
+      hpp: parseThousandsInput(newProdHpp),
+      selling_price: parseThousandsInput(newProdPrice),
       is_available: true,
     })
 
@@ -1396,7 +1478,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateSellingPrice = async (product: Product, rawPrice: string) => {
-    const nextPrice = Math.max(0, Number(rawPrice) || 0)
+    const nextPrice = parseThousandsInput(rawPrice)
     if (nextPrice === Number(product.selling_price || 0)) return
 
     const { error } = await supabase
@@ -1413,7 +1495,7 @@ export default function CafePosPage() {
   }
 
   const handleUpdateHpp = async (product: Product, rawHpp: string) => {
-    const nextHpp = Math.max(0, Number(rawHpp) || 0)
+    const nextHpp = parseThousandsInput(rawHpp)
     if (nextHpp === Number(product.hpp || 0)) return
 
     const { error } = await supabase
@@ -1447,12 +1529,13 @@ export default function CafePosPage() {
     e.preventDefault()
     if (!itemName.trim()) return
 
+    const parsedCost = parseThousandsInput(totalCostInput)
     const { error } = await supabase.from('purchases').insert({
       item_name: itemName.trim(),
       category: purchaseCategory,
       quantity: Number(qtyInput) || 1,
       unit: unitInput || 'pcs',
-      total_cost: Number(totalCostInput) || 0,
+      total_cost: parsedCost,
       supplier_or_store: supplierInput.trim() || null,
       recorded_by: currentUser?.full_name || 'Staf',
     })
@@ -1462,7 +1545,7 @@ export default function CafePosPage() {
       setQtyInput('1')
       setTotalCostInput('')
       setSupplierInput('')
-      setStatusMessage('Data pembelian berhasil dicatat.')
+      setStatusMessage(`Data pembelian (${formatRupiah(parsedCost)}) berhasil dicatat.`)
       await loadInitialData()
     }
   }
@@ -1504,6 +1587,11 @@ export default function CafePosPage() {
     isWithinRange(p.created_at || p.purchase_date, reportStart, reportEnd)
   )
 
+  const filteredShifts = useMemo(
+    () => allShifts.filter((s) => isWithinRange(s.clock_in, reportStart, reportEnd)),
+    [allShifts, reportStart, reportEnd]
+  )
+
   const totalSales = filteredOrders.reduce((acc, o) => acc + Number(o.total_amount || 0), 0)
   const totalOrdersHpp = filteredOrders.reduce((acc, o) => acc + Number(o.total_hpp || 0), 0)
   const totalPurchases = filteredPurchases.reduce((acc, p) => acc + Number(p.total_cost || 0), 0)
@@ -1528,6 +1616,55 @@ export default function CafePosPage() {
       )
     })
   }, [attendanceLogs, attendanceDateFilter, attendanceSearch])
+
+  const closeShiftModalNode = isCloseShiftModalOpen && activeShift ? (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 print:hidden">
+      <form
+        onSubmit={handleConfirmCloseShift}
+        style={{ backgroundColor: activeCard }}
+        className="w-full max-w-sm border border-stone-700 rounded-2xl p-6 space-y-4 shadow-2xl"
+      >
+        <div>
+          <h3 className="font-bold text-lg">Tutup Shift ({activeShift.staff_name})</h3>
+          <p className="text-xs text-stone-400 mt-1">
+            Modal kas awal: <span className="text-stone-200 font-semibold">{formatRupiah(activeShift.opening_cash)}</span>
+          </p>
+        </div>
+
+        <div>
+          <label className="block text-xs text-stone-400 mb-1">
+            Total Uang Kas Aktual di Laci (Rp)
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            required
+            value={closingCashInput}
+            onChange={(e) => setClosingCashInput(formatThousandsInput(e.target.value))}
+            placeholder="0"
+            className="w-full px-3 py-2.5 rounded-xl bg-black/40 border border-stone-700 text-right font-mono text-base font-bold focus:outline-none"
+          />
+        </div>
+
+        <div className="flex gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setIsCloseShiftModalOpen(false)}
+            className="flex-1 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            style={{ backgroundColor: activeAccent, color: accentTextColor }}
+            className="flex-1 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+          >
+            Simpan & Tutup Shift
+          </button>
+        </div>
+      </form>
+    </div>
+  ) : null
 
   const receiptModalNode = receiptData ? (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
@@ -1777,6 +1914,7 @@ export default function CafePosPage() {
       className="min-h-screen text-stone-100 flex flex-col transition-colors print:bg-white"
     >
       {receiptModalNode}
+      {closeShiftModalNode}
 
       {/* Top Bar */}
       <header
@@ -1810,7 +1948,7 @@ export default function CafePosPage() {
             { id: 'members', label: `Member (${members.length})` },
             { id: 'menu', label: 'Menu & Varian' },
             { id: 'purchases', label: 'Pembelian' },
-            { id: 'report', label: 'Laporan' },
+            { id: 'report', label: 'Laporan & Shift' },
             { id: 'theme', label: 'Tampilan & Struk' },
           ].map((tab) => {
             const isSelected = activeTab === tab.id
@@ -1843,10 +1981,10 @@ export default function CafePosPage() {
         <div className="flex items-center gap-3">
           {activeShift ? (
             <button
-              onClick={handleCloseShift}
+              onClick={handleOpenCloseShiftModal}
               className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900 cursor-pointer"
             >
-              Shift Aktif • Tutup
+              Shift Aktif ({activeShift.staff_name}) • Tutup
             </button>
           ) : (
             <span className="px-3 py-2 rounded-lg text-xs font-semibold bg-black/40 text-stone-300 border border-stone-700">
@@ -1932,10 +2070,12 @@ export default function CafePosPage() {
             <div>
               <label className="block text-xs text-stone-400 mb-1">Modal Kas Awal (Rp)</label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 value={openingCashInput}
-                onChange={(e) => setOpeningCashInput(e.target.value)}
-                className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                onChange={(e) => setOpeningCashInput(formatThousandsInput(e.target.value))}
+                placeholder="100.000"
+                className="px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
               />
             </div>
             <button
@@ -1949,9 +2089,9 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 1: KASIR (POS) + OPEN BILL + STATUS ITEM KELUAR/BELUM */}
+      {/* TAB 1: KASIR (POS) + STICKY PAYMENT PANEL */}
       {activeTab === 'pos' && (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 p-6 print:hidden">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 p-6 items-start print:hidden">
           <div className="lg:col-span-2 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap gap-2">
@@ -2111,17 +2251,18 @@ export default function CafePosPage() {
             </div>
           </div>
 
+          {/* Panel Pesanan & Pembayaran Sticky di Layar */}
           <div
             style={{ backgroundColor: activeCard }}
-            className="border border-stone-800 rounded-2xl p-5 flex flex-col justify-between"
+            className="border border-stone-800 rounded-2xl p-5 flex flex-col justify-between lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]"
           >
-            <div>
-              <h2 className="font-bold text-lg border-b border-stone-800 pb-3">
+            <div className="flex flex-col min-h-0 flex-1">
+              <h2 className="font-bold text-lg border-b border-stone-800 pb-3 shrink-0">
                 Pesanan Aktif ({cart.reduce((s, i) => s + i.qty, 0)} item)
               </h2>
 
               {/* Opsional: Pelanggan / Member & Label Open Bill */}
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 shrink-0">
                 <input
                   type="text"
                   value={customerPhoneInput}
@@ -2142,10 +2283,10 @@ export default function CafePosPage() {
                 value={billLabelInput}
                 onChange={(e) => setBillLabelInput(e.target.value)}
                 placeholder="Label Open Bill (opsional, misal: Meja 2 / Faris)"
-                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-800 text-xs shrink-0"
               />
 
-              <div className="mt-4 space-y-3 max-h-80 overflow-y-auto pr-1">
+              <div className="mt-3 space-y-2.5 overflow-y-auto pr-1 flex-1 min-h-[140px] max-h-72 lg:max-h-none">
                 {cart.length === 0 ? (
                   <p className="text-sm text-stone-500 py-8 text-center">
                     Klik menu di sebelah kiri untuk menambah pesanan.
@@ -2224,12 +2365,12 @@ export default function CafePosPage() {
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <label className="text-xs text-stone-400">Harga Item (Rp)</label>
                           <input
-                            type="number"
-                            min={0}
-                            value={item.unitPrice}
+                            type="text"
+                            inputMode="numeric"
+                            value={formatThousandsInput(item.unitPrice)}
                             onChange={(e) => updateCartUnitPrice(item.lineId, e.target.value)}
                             style={{ color: activeAccent }}
-                            className="w-32 px-2.5 py-1 rounded-lg bg-black/50 border border-stone-700 text-xs font-semibold text-right focus:outline-none"
+                            className="w-32 px-2.5 py-1 rounded-lg bg-black/50 border border-stone-700 text-xs font-mono font-semibold text-right focus:outline-none"
                           />
                         </div>
 
@@ -2247,7 +2388,7 @@ export default function CafePosPage() {
               </div>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-stone-800 space-y-3 text-sm">
+            <div className="mt-4 pt-3 border-t border-stone-800 space-y-2.5 text-sm shrink-0">
               <div className="flex justify-between text-stone-400">
                 <span>Subtotal</span>
                 <span>{formatRupiah(subtotal)}</span>
@@ -2312,7 +2453,7 @@ export default function CafePosPage() {
                 <span>{formatRupiah(grandTotal)}</span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-1">
+              <div className="grid grid-cols-3 gap-2 pt-0.5">
                 {(['cash', 'qris', 'transfer'] as const).map((method) => (
                   <button
                     key={method}
@@ -2330,25 +2471,26 @@ export default function CafePosPage() {
               </div>
 
               {paymentMethod === 'cash' && (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-3">
-                    <label className="text-stone-400">Uang Tunai</label>
+                    <label className="text-stone-400">Uang Tunai (Rp)</label>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       value={amountPaidInput}
-                      onChange={(e) => setAmountPaidInput(e.target.value)}
+                      onChange={(e) => setAmountPaidInput(formatThousandsInput(e.target.value))}
                       placeholder="0"
-                      className="w-36 px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-right"
+                      className="w-36 px-2.5 py-1.5 rounded-lg bg-black/40 border border-stone-700 text-right font-mono font-semibold"
                     />
                   </div>
                   <div className="flex justify-between text-xs text-emerald-400">
                     <span>Kembalian</span>
-                    <span>{formatRupiah(changeAmount)}</span>
+                    <span className="font-semibold">{formatRupiah(changeAmount)}</span>
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   disabled={cart.length === 0}
@@ -2799,16 +2941,16 @@ export default function CafePosPage() {
                 <div>
                   <label className="block text-xs text-stone-400 mb-1">Atau Nominal (Rp)</label>
                   <input
-                    type="number"
-                    min={0}
-                    value={memberPromo.discountNominal}
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousandsInput(memberPromo.discountNominal)}
                     onChange={(e) =>
                       setMemberPromo((prev) => ({
                         ...prev,
-                        discountNominal: Math.max(0, Number(e.target.value) || 0),
+                        discountNominal: parseThousandsInput(e.target.value),
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                    className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right"
                   />
                 </div>
               </div>
@@ -2931,12 +3073,13 @@ export default function CafePosPage() {
               <div>
                 <label className="block text-xs text-stone-400 mb-1">Harga Awal (Rp)</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   disabled={!canManageMenu}
                   value={newProdPrice}
-                  onChange={(e) => setNewProdPrice(e.target.value)}
+                  onChange={(e) => setNewProdPrice(formatThousandsInput(e.target.value))}
                   placeholder="0 (opsional)"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm disabled:opacity-50"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right disabled:opacity-50"
                 />
               </div>
             </div>
@@ -2954,12 +3097,13 @@ export default function CafePosPage() {
             <div>
               <label className="block text-xs text-stone-400 mb-1">HPP (Opsional)</label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 disabled={!canManageMenu}
                 value={newProdHpp}
-                onChange={(e) => setNewProdHpp(e.target.value)}
+                onChange={(e) => setNewProdHpp(formatThousandsInput(e.target.value))}
                 placeholder="0 (isi nanti)"
-                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm disabled:opacity-50"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right disabled:opacity-50"
               />
             </div>
             <button
@@ -3030,23 +3174,31 @@ export default function CafePosPage() {
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs text-stone-400">Harga:</span>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             disabled={!canManageMenu}
-                            defaultValue={prod.selling_price || 0}
+                            defaultValue={formatThousandsInput(prod.selling_price || 0)}
+                            onChange={(e) => {
+                              e.target.value = formatThousandsInput(e.target.value)
+                            }}
                             onBlur={(e) => handleUpdateSellingPrice(prod, e.target.value)}
                             style={{ color: activeAccent }}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-semibold w-28 text-right disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono font-semibold w-28 text-right disabled:opacity-50"
                           />
                         </div>
 
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs text-stone-400">HPP:</span>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             disabled={!canManageMenu}
-                            defaultValue={prod.hpp || 0}
+                            defaultValue={formatThousandsInput(prod.hpp || 0)}
+                            onChange={(e) => {
+                              e.target.value = formatThousandsInput(e.target.value)
+                            }}
                             onBlur={(e) => handleUpdateHpp(prod, e.target.value)}
-                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs text-stone-200 w-24 text-right disabled:opacity-50"
+                            className="px-2.5 py-1 rounded-lg bg-black/50 border border-stone-800 text-xs font-mono text-stone-200 w-24 text-right disabled:opacity-50"
                           />
                         </div>
 
@@ -3124,12 +3276,13 @@ export default function CafePosPage() {
               <div>
                 <label className="block text-xs text-stone-400 mb-1">Total Biaya (Rp)</label>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={totalCostInput}
-                  onChange={(e) => setTotalCostInput(e.target.value)}
-                  placeholder="0"
-                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm"
+                  onChange={(e) => setTotalCostInput(formatThousandsInput(e.target.value))}
+                  placeholder="197.987"
+                  className="w-full px-3 py-2 rounded-lg bg-black/40 border border-stone-700 text-sm font-mono text-right font-semibold"
                 />
               </div>
             </div>
@@ -3209,7 +3362,7 @@ export default function CafePosPage() {
         </div>
       )}
 
-      {/* TAB 5: LAPORAN + RINCIAN ITEM PER PESANAN (KLIK UNTUK TOGGLE KELUAR / BELUM) */}
+      {/* TAB 5: LAPORAN + DATA SHIFT + RINCIAN ITEM PER PESANAN */}
       {activeTab === 'report' && (
         <div className="p-6 space-y-6 print:hidden">
           <div
@@ -3317,6 +3470,83 @@ export default function CafePosPage() {
             <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5">
               <p className="text-xs text-stone-400">Total Pembelian / Belanja</p>
               <p className="text-2xl font-bold text-rose-400 mt-1">{formatRupiah(totalPurchases)}</p>
+            </div>
+          </div>
+
+          {/* Riwayat Data Shift Kasir (Langsung Terlihat di Aplikasi) */}
+          <div style={{ backgroundColor: activeCard }} className="border border-stone-800 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-bold text-lg">Data Shift Kasir ({filteredShifts.length})</h2>
+                <p className="text-xs text-stone-400">
+                  Rekap buka/tutup shift, modal kas awal, serta uang kas aktual saat tutup shift.
+                </p>
+              </div>
+              {activeShift && (
+                <button
+                  type="button"
+                  onClick={handleOpenCloseShiftModal}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900 cursor-pointer"
+                >
+                  Tutup Shift Aktif Sekarang
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-stone-800 text-stone-400 text-xs">
+                  <tr>
+                    <th className="py-2">Staf / Kasir</th>
+                    <th className="py-2">Nama Shift</th>
+                    <th className="py-2">Buka Shift</th>
+                    <th className="py-2">Tutup Shift</th>
+                    <th className="py-2 text-right">Modal Awal</th>
+                    <th className="py-2 text-right">Kas Tutup</th>
+                    <th className="py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-800/70 text-xs">
+                  {filteredShifts.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-5 text-center text-stone-500">
+                        Belum ada data shift pada periode ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredShifts.map((s) => (
+                      <tr key={s.id}>
+                        <td className="py-2.5 font-semibold text-stone-100">{s.staff_name}</td>
+                        <td className="py-2.5 text-stone-300">{s.shift_label || 'Shift'}</td>
+                        <td className="py-2.5 text-stone-300">{formatDateTime(s.clock_in)}</td>
+                        <td className="py-2.5 text-stone-300">
+                          {s.clock_out ? formatDateTime(s.clock_out) : '-'}
+                        </td>
+                        <td className="py-2.5 text-right font-mono text-stone-200">
+                          {formatRupiah(s.opening_cash)}
+                        </td>
+                        <td
+                          style={{ color: activeAccent }}
+                          className="py-2.5 text-right font-mono font-semibold"
+                        >
+                          {typeof s.closing_cash === 'number' ? formatRupiah(s.closing_cash) : '-'}
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {s.status === 'open' ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-bold uppercase">
+                              Aktif
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-400 border border-stone-700 text-[10px] font-semibold uppercase">
+                              Selesai
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 
