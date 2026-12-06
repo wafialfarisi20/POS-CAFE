@@ -3,6 +3,17 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 
+type TabKey =
+  | 'pos'
+  | 'orders'
+  | 'attendance'
+  | 'events'
+  | 'menu'
+  | 'purchases'
+  | 'report'
+  | 'members'
+  | 'theme'
+
 type StaffProfile = {
   id: string
   full_name: string
@@ -474,9 +485,7 @@ export default function CafePosPage() {
   const [isSharedOpsSession, setIsSharedOpsSession] = useState(false)
   const [staffList, setStaffList] = useState<StaffProfile[]>([])
 
-  const [activeTab, setActiveTab] = useState<
-    'pos' | 'orders' | 'attendance' | 'events' | 'menu' | 'purchases' | 'report' | 'members' | 'theme'
-  >('pos')
+  const [activeTab, setActiveTab] = useState<TabKey>('pos')
 
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceRecord[]>([])
   const [attendanceStaffId, setAttendanceStaffId] = useState<string>('')
@@ -490,7 +499,7 @@ export default function CafePosPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('All')
   const [posMenuSearch, setPosMenuSearch] = useState<string>('')
   const [activeShift, setActiveShift] = useState<Shift | null>(null)
-  const [allShifts, setAllShifts] = useState<Shift[]>([])
+  const [, setAllShifts] = useState<Shift[]>([])
   const [openingCashInput, setOpeningCashInput] = useState('100.000')
   const [shiftLabelInput, setShiftLabelInput] = useState('Shift Reguler')
   const [isCloseShiftModalOpen, setIsCloseShiftModalOpen] = useState(false)
@@ -548,7 +557,6 @@ export default function CafePosPage() {
   const [qtyInput, setQtyInput] = useState('1')
   const [unitInput, setUnitInput] = useState('pcs')
   const [totalCostInput, setTotalCostInput] = useState('')
-  const [supplierInput, setSupplierInput] = useState('')
 
   const [orders, setOrders] = useState<OrderRow[]>([])
   const [orderItemsMap, setOrderItemsMap] = useState<Record<string, ReceiptItem[]>>({})
@@ -1452,7 +1460,6 @@ export default function CafePosPage() {
       setPurchases((prev) => [data, ...prev])
       setItemName('')
       setTotalCostInput('')
-      setSupplierInput('')
       setStatusMessage(`Pembelian "${data.item_name}" dicatat.`)
     }
   }
@@ -1705,8 +1712,8 @@ export default function CafePosPage() {
   const activeBg = bgColorInput || settings.bg_color
   const activeCard = cardColorInput || settings.card_color
 
- const visibleNavTabs = useMemo<Array<{ id: ActiveTab; label: string }>>(() => {
-    const base: Array<{ id: ActiveTab; label: string }> = [
+  const visibleNavTabs = useMemo((): Array<{ id: TabKey; label: string }> => {
+    const base: Array<{ id: TabKey; label: string }> = [
       { id: 'pos', label: 'Kasir (POS)' },
       { id: 'orders', label: 'Pesanan & Status' },
       { id: 'attendance', label: 'Absensi Pekerja' },
