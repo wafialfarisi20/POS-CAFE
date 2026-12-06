@@ -1705,24 +1705,24 @@ export default function CafePosPage() {
   const activeBg = bgColorInput || settings.bg_color
   const activeCard = cardColorInput || settings.card_color
 
-  const visibleNavTabs = useMemo(() => {
-    const base = [
-      { id: 'pos' as const, label: 'Kasir (POS)' },
-      { id: 'orders' as const, label: 'Pesanan & Status' },
-      { id: 'attendance' as const, label: 'Absensi Pekerja' },
-      { id: 'members' as const, label: 'Member' },
+ const visibleNavTabs = useMemo<Array<{ id: ActiveTab; label: string }>>(() => {
+    const base: Array<{ id: ActiveTab; label: string }> = [
+      { id: 'pos', label: 'Kasir (POS)' },
+      { id: 'orders', label: 'Pesanan & Status' },
+      { id: 'attendance', label: 'Absensi Pekerja' },
+      { id: 'members', label: 'Member' },
     ]
     if (isManagerOrOwner) {
       base.push(
-        { id: 'menu' as const, label: 'Menu & Varian' },
-        { id: 'purchases' as const, label: 'Pembelian' },
-        { id: 'report' as const, label: 'Laporan & Neraca' }
+        { id: 'menu', label: 'Menu & Varian' },
+        { id: 'purchases', label: 'Pembelian' },
+        { id: 'report', label: 'Laporan & Neraca' }
       )
     }
     if (isOwner) {
       base.push(
-        { id: 'events' as const, label: 'Event' },
-        { id: 'theme' as const, label: 'Tampilan & Struk' }
+        { id: 'events', label: 'Event' },
+        { id: 'theme', label: 'Tampilan & Struk' }
       )
     }
     return base
